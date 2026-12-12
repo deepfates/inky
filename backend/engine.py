@@ -16,7 +16,6 @@ import math
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass, field
 from typing import Any, Generator, Iterable
 
 import mlx.core as mx
@@ -28,6 +27,8 @@ from mlx_lm.models.cache import (
     RotatingKVCache,
     make_prompt_cache,
 )
+
+from params import SampleParams
 
 MODEL_ID = "thinkingmachines/Inkling-2-Mini-Base"
 
@@ -127,24 +128,6 @@ class PrefixCacheStore:
         self._store.move_to_end(key)
         while len(self._store) > self.max_entries:
             self._store.popitem(last=False)
-
-
-@dataclass
-class SampleParams:
-    n: int = 4
-    max_tokens: int = 96
-    temperature: float = 0.85
-    top_p: float = 0.95
-    min_p: float = 0.03
-    top_k: int = 0
-    repetition_penalty: float = 1.0
-    top_logprobs: int = 10
-    num_passes: int = 3
-    loop_alpha: float = 0.0
-    stop_strings: list[str] = field(default_factory=list)
-    seed: int | None = None
-    forced_first_token_id: int | None = None
-    prepend_bos: bool = True
 
 
 def _apply_repetition_penalty(

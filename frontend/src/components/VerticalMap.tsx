@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import type { LensMode, LoomTree } from "../types";
 import { avgNodeEntropy, computeVerticalMapLayout } from "../utils/tree";
+import { modKey } from "../utils/platform";
 
 interface VerticalMapProps {
   tree: LoomTree;
@@ -672,7 +673,7 @@ export const VerticalMap: React.FC<VerticalMapProps> = ({
               <button
                 className="btn-ghost btn-xs danger-text"
                 onClick={() => onDeleteNode?.(tree.activeNodeId)}
-                title="Delete branch (⌘Z to undo)"
+                title={`Delete branch (${modKey("Z")} to undo)`}
               >
                 <Trash2 size={13} />
               </button>

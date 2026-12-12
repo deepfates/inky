@@ -6,6 +6,7 @@ backend/__pycache__/
 
 # Local user documents / looms (never commit private writing!)
 backend/data/
+backend/vendor/
 
 # Node / frontend build artifacts
 frontend/node_modules/

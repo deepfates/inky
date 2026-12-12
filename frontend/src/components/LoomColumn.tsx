@@ -23,6 +23,7 @@ import {
   probAccentColor,
 } from "../utils/tree";
 import { TokenHeatmapText } from "./TokenHeatmapText";
+import { modKey } from "../utils/platform";
 
 interface LoomColumnProps {
   tree: LoomTree;
@@ -485,7 +486,7 @@ export const LoomColumn: React.FC<LoomColumnProps> = ({
                     />
                     <div className="inline-editor-actions">
                       <span className="editor-hint">
-                        ⌘↵ save &amp; branch · Esc cancel
+                        {modKey("↵")} save &amp; branch · Esc cancel
                       </span>
                       <div className="editor-btn-group">
                         <button
@@ -596,9 +597,9 @@ export const LoomColumn: React.FC<LoomColumnProps> = ({
                   <span className="seam-hint">
                     {activeTokens.length > 0
                       ? childrenNodes.length === 0
-                        ? "Press ⌘↵ to branch · click any word for alternatives"
+                        ? `Press ${modKey("↵")} to branch · click any word for alternatives`
                         : "Click any word for alternatives · double-click to edit"
-                      : "Double-click to edit · press ⌘↵ to branch"}
+                      : `Double-click to edit · press ${modKey("↵")} to branch`}
                   </span>
 
                   <div className="seam-quick-btns">

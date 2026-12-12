@@ -6,6 +6,8 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import platform
+import sys
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,14 +19,30 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from engine import InklingLoomEngine, MODEL_ID, SampleParams
+from params import SampleParams
 import store
 
 
+def _select_backend():
+    """INKY_BACKEND=mlx|llamacpp; defaults to MLX on Apple Silicon, llama.cpp elsewhere."""
+    choice = os.environ.get("INKY_BACKEND", "auto").strip().lower()
+    if choice == "auto":
+        is_apple_silicon = sys.platform == "darwin" and platform.machine() == "arm64"
+        choice = "mlx" if is_apple_silicon else "llamacpp"
+    if choice == "mlx":
+        from engine import InklingLoomEngine, MODEL_ID
+    elif choice in ("llamacpp", "llama.cpp", "cuda"):
+        from engine_llamacpp import InklingLoomEngine, MODEL_ID
+    else:
+        raise ValueError(f"Unknown INKY_BACKEND={choice!r} (expected 'mlx' or 'llamacpp')")
+    return InklingLoomEngine, MODEL_ID
+
+
+InklingLoomEngine, MODEL_ID = _select_backend()
 engine = InklingLoomEngine(model_id=os.environ.get("INKLING_MODEL_ID", MODEL_ID))
-# Pin all MLX Metal operations to a single persistent worker thread so
-# thread-local GPU streams remain valid across cached KV arrays & requests.
-gpu_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlx-gpu")
+# Pin all GPU work to a single persistent worker thread so MLX's thread-local
+# Metal streams (and llama.cpp's single-threaded context use) stay valid.
+gpu_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="inky-gpu")
 
 
 @asynccontextmanager

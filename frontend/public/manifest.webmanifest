@@ -1,7 +1,7 @@
 {
   "name": "Inky — Branching Base-Model Studio",
   "short_name": "Inky",
-  "description": "A local branching writer for base language models on Apple Silicon",
+  "description": "A local branching writer for base language models",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#d9d8d2",

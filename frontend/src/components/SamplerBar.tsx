@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { ChevronDown, ChevronUp, GitBranch, Sliders, Square } from "lucide-react";
 import type { SamplerConfig } from "../types";
+import { modKey } from "../utils/platform";
 
 interface SamplerBarProps {
   sampler: SamplerConfig;
@@ -56,9 +57,9 @@ export const SamplerBar: React.FC<SamplerBarProps> = ({
             className="btn-primary btn-sm"
             disabled={!modelReady}
             onClick={onSprout}
-            title={modelReady ? "Generate parallel branches (⌘↵)" : "Waiting for model to finish loading…"}
+            title={modelReady ? `Generate parallel branches (${modKey("↵")})` : "Waiting for model to finish loading…"}
           >
-            <GitBranch size={13} /> {modelReady ? "Branch" : "Loading…"} {modelReady && <kbd>⌘↵</kbd>}
+            <GitBranch size={13} /> {modelReady ? "Branch" : "Loading…"} {modelReady && <kbd>{modKey("↵")}</kbd>}
           </button>
         )}
 

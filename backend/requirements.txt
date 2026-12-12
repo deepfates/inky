@@ -1,8 +1,18 @@
-# Inky backend dependencies (Apple Silicon / MLX)
+# Inky backend dependencies
+# macOS (Apple Silicon) runs the MLX engine; Windows and Linux run the llama.cpp engine.
 fastapi>=0.115.0
 uvicorn[standard]>=0.32.0
 pydantic>=2.9.0
 huggingface-hub>=0.26.0
-mlx>=0.24.0
+numpy>=1.26
+
+# --- Apple Silicon / MLX ---
+mlx>=0.24.0; sys_platform == "darwin"
 # Native Metal support for thinkingmachines/Inkling-2-Mini-Base (inkling2_loop)
-mlx-lm @ git+https://github.com/ml-explore/mlx-lm.git@refs/pull/2086/head
+mlx-lm @ git+https://github.com/ml-explore/mlx-lm.git@refs/pull/2086/head ; sys_platform == "darwin"
+
+# --- Windows / Linux / llama.cpp (inkling2_loop needs >= 0.3.38) ---
+# Windows: prebuilt bindings; run `python scripts/setup_llama_cpp.py` afterwards for the CUDA libraries.
+llama-cpp-python @ https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.38/llama_cpp_python-0.3.38-py3-none-win_amd64.whl ; sys_platform == "win32"
+# Linux: build with CUDA via CMAKE_ARGS="-DGGML_CUDA=on" pip install -r requirements.txt
+llama-cpp-python>=0.3.38; sys_platform == "linux"
