@@ -92,6 +92,8 @@ export interface ModelStatus {
   prefixCacheEntries: number;
   prefixCacheMb: number;
   batchedDecode: boolean | null;
+  loopPassControl?: boolean;
+  maxNumPasses?: number;
 }
 
 export interface ProbePass {

@@ -169,13 +169,18 @@ export default function App() {
     return () => window.removeEventListener("mousedown", onDown);
   }, [themeMenuOpen]);
 
+  const loopPassControl = status?.loopPassControl ?? true;
   const effectiveLens: LensMode = altPeek
     ? lens === "clean"
       ? "surprise"
       : lens === "surprise"
-        ? "loop"
+        ? loopPassControl
+          ? "loop"
+          : "clean"
         : "clean"
-    : lens;
+    : lens === "loop" && !loopPassControl
+      ? "clean"
+      : lens;
 
   const toggleAudio = () => {
     setAudioOn((prev) => {
@@ -412,7 +417,7 @@ export default function App() {
   const handleAnalyzeLoopDiff = useCallback(
     async (nodeId: string) => {
       const cur = treeRef.current;
-      if (!cur || status?.status !== "ready" || loopDiffLoading) return;
+      if (!cur || status?.status !== "ready" || !loopPassControl || loopDiffLoading) return;
       const node = cur.nodes[nodeId];
       if (!node || !node.parentId || node.tokens.length === 0) return;
       setLoopDiffLoading(true);
@@ -458,16 +463,16 @@ export default function App() {
         setLoopDiffLoading(false);
       }
     },
-    [loopDiffLoading, mutateTree, sampler.prependBos, showToast, status?.status]
+    [loopDiffLoading, loopPassControl, mutateTree, sampler.prependBos, showToast, status?.status]
   );
 
   useEffect(() => {
-    if (effectiveLens !== "loop" || !tree || status?.status !== "ready" || isGenerating) return;
+    if (effectiveLens !== "loop" || !loopPassControl || !tree || status?.status !== "ready" || isGenerating) return;
     const node = tree.nodes[tree.activeNodeId];
     if (node && node.parentId && node.tokens.length > 0 && !node.meta?.loopDiffComputed) {
       handleAnalyzeLoopDiff(node.id);
     }
-  }, [effectiveLens, tree?.activeNodeId, status?.status, isGenerating, handleAnalyzeLoopDiff]);
+  }, [effectiveLens, loopPassControl, tree?.activeNodeId, status?.status, isGenerating, handleAnalyzeLoopDiff]);
 
   const runGeneration = useCallback(
     async (
@@ -1374,13 +1379,15 @@ export default function App() {
       { id: "sprout", label: "Generate Branches", hint: "Create parallel continuations at cursor", shortcut: modKey("↵"), action: () => handleSprout() },
       { id: "mode-loom", label: "Write View", hint: "Focused reading and branching", action: () => switchMode("loom") },
       { id: "mode-map", label: "Map View", hint: "Full-screen vertical tree map", shortcut: "M", action: () => switchMode("map") },
-      { id: "mode-scope", label: "Inspect View", hint: "Probability tree, loop passes, and side-by-side comparison", shortcut: "I", action: () => switchMode("scope") },
+      { id: "mode-scope", label: "Inspect View", hint: loopPassControl ? "Probability tree, loop passes, and side-by-side comparison" : "Probability tree at the fixed loop pass count", shortcut: "I", action: () => switchMode("scope") },
       { id: "toggle-minimap", label: showMinimap ? "Hide Map Sidebar" : "Show Map Sidebar", shortcut: "[", action: () => setShowMinimap((v) => !v) },
       { id: "toggle-horizon", label: showHorizon ? "Hide Lookahead Panel" : "Show Lookahead Panel", hint: "Live next-phrase previews at cursor", shortcut: "]", action: () => setShowHorizon((v) => !v) },
       { id: "focus-mode", label: "Focus Mode (Hide Sidebars)", hint: "Clean reading column only", action: () => { setShowMinimap(false); setShowHorizon(false); switchMode("loom"); } },
       { id: "lens-clean", label: "Highlight: Off", hint: "Plain text without color overlays", action: () => setLens("clean") },
       { id: "lens-surprise", label: "Highlight: Word Odds", hint: "Highlight uncertain words and show uncertainty bar", action: () => setLens("surprise") },
-      { id: "lens-loop", label: "Highlight: Loop Impact", hint: "Highlight words changed by 3× looping", action: () => setLens("loop") },
+      ...(loopPassControl
+        ? [{ id: "lens-loop", label: "Highlight: Loop Impact", hint: "Highlight words changed by 3× looping", action: () => setLens("loop") }]
+        : []),
       ...THEMES.map((t) => ({
         id: `theme-${t.id}`,
         label: `Theme: ${t.name}`,
@@ -1411,7 +1418,7 @@ export default function App() {
       { id: "clear-kv", label: "Clear Model Prefix Cache", action: () => clearPrefixCache().then(setStatus) },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [showMinimap, showHorizon, hoistRootId, tree, audioOn, serifFont]
+    [showMinimap, showHorizon, hoistRootId, tree, audioOn, serifFont, loopPassControl]
   );
 
   const activeThemeMeta = THEMES.find((t) => t.id === theme) ?? THEMES[0];
@@ -1498,9 +1505,9 @@ export default function App() {
         <div className="topbar-right">
           <div
             className="lens-group"
-            title={`Highlight uncertain words or words changed by looping (hold ${ALT_KEY} to peek)`}
+            title={`Highlight uncertain words${loopPassControl ? " or words changed by looping" : ""} (hold ${ALT_KEY} to peek)`}
           >
-            {(["clean", "surprise", "loop"] as LensMode[]).map((l) => (
+            {(["clean", "surprise", ...(loopPassControl ? ["loop" as const] : [])] as LensMode[]).map((l) => (
               <button
                 key={l}
                 className={`lens-pill ${effectiveLens === l ? "active" : ""} ${
@@ -1770,6 +1777,8 @@ export default function App() {
             promptText={activePromptText}
             sampler={sampler}
             modelReady={status?.status === "ready"}
+            loopPassControl={loopPassControl}
+            defaultNumPasses={status?.defaultNumPasses ?? 3}
             onSamplerChange={setSampler}
             onAdoptTextBranch={handleAdoptScopeBranch}
             onForkFromTokenId={handleForkFromScopeToken}
@@ -1783,6 +1792,8 @@ export default function App() {
           sampler={sampler}
           isGenerating={isGenerating}
           modelReady={!serverOffline && status?.status === "ready"}
+          loopPassControl={loopPassControl}
+          defaultNumPasses={status?.defaultNumPasses ?? 3}
           onChange={setSampler}
           onSprout={() => handleSprout()}
           onStop={handleStop}

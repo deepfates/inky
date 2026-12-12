@@ -14,6 +14,8 @@ build of Inkling-2-Mini-Base:
 from __future__ import annotations
 
 import ctypes
+import hashlib
+import json
 import math
 import os
 import re
@@ -22,6 +24,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Generator
 
@@ -35,6 +38,8 @@ MODEL_ID = DEFAULT_GGUF_REPO
 
 BACKEND_DIR = Path(__file__).resolve().parent
 VENDORED_LIB_DIR = BACKEND_DIR / "vendor" / "llama.cpp"
+SUPPORTED_LLAMA_CPP_TAG = "b13041"
+SUPPORTED_BINDINGS_VERSION = "0.3.38"
 
 
 def _env_int(name: str, default: int) -> int:
@@ -42,6 +47,38 @@ def _env_int(name: str, default: int) -> int:
         return int(os.environ.get(name, default))
     except ValueError:
         return default
+
+
+def _env_enabled(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _verified_loop_pass_build() -> bool:
+    if _env_enabled("INKY_DISABLE_LOOP_PASS_CONTROL"):
+        return False
+    try:
+        if version("llama-cpp-python") != SUPPORTED_BINDINGS_VERSION:
+            return False
+    except PackageNotFoundError:
+        return False
+
+    lib_dir = Path(_Native.lib_dir or "").resolve()
+    if sys.platform != "win32" or lib_dir != VENDORED_LIB_DIR.resolve():
+        return _env_enabled("INKY_ENABLE_UNVERIFIED_LOOP_PASS_CONTROL")
+
+    try:
+        manifest = json.loads((lib_dir / "inky-build.json").read_text(encoding="utf-8"))
+        if (
+            manifest.get("llamaCppTag") != SUPPORTED_LLAMA_CPP_TAG
+            or manifest.get("llamaCppPythonVersion") != SUPPORTED_BINDINGS_VERSION
+            or version("llama-cpp-python") != manifest["llamaCppPythonVersion"]
+        ):
+            return False
+        expected = manifest["sha256"]["llama.dll"]
+        actual = hashlib.sha256((lib_dir / "llama.dll").read_bytes()).hexdigest()
+        return actual == expected
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
 
 
 # --------------------------------------------------------------------------------------
@@ -257,6 +294,44 @@ class _SelfMemory:
             return buf.raw[: got.value] if got.value else None
         return buf.raw[: got.value]
 
+    def region(self, addr: int) -> tuple[int, int, bool, int] | None:
+        if sys.platform == "win32":
+            class MemoryBasicInformation(ctypes.Structure):
+                _fields_ = [
+                    ("base", ctypes.c_void_p),
+                    ("allocation_base", ctypes.c_void_p),
+                    ("allocation_protect", ctypes.c_ulong),
+                    ("region_size", ctypes.c_size_t),
+                    ("state", ctypes.c_ulong),
+                    ("protect", ctypes.c_ulong),
+                    ("kind", ctypes.c_ulong),
+                ]
+
+            info = MemoryBasicInformation()
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            query = kernel32.VirtualQuery
+            query.argtypes = [ctypes.c_void_p, ctypes.POINTER(MemoryBasicInformation), ctypes.c_size_t]
+            query.restype = ctypes.c_size_t
+            if not query(ctypes.c_void_p(addr), ctypes.byref(info), ctypes.sizeof(info)):
+                return None
+            start = int(info.base or 0)
+            end = start + int(info.region_size)
+            allocation = int(info.allocation_base or 0)
+            writable = info.state == 0x1000 and info.protect in {0x04, 0x08, 0x40, 0x80}
+            return (start, end, writable, allocation) if start <= addr < end else None
+
+        try:
+            with open("/proc/self/maps", encoding="ascii") as maps:
+                for line in maps:
+                    bounds, perms, *_ = line.split(maxsplit=2)
+                    start_s, end_s = bounds.split("-", 1)
+                    start, end = int(start_s, 16), int(end_s, 16)
+                    if start <= addr < end:
+                        return start, end, "w" in perms, start
+        except (OSError, ValueError):
+            return None
+        return None
+
     def close(self) -> None:
         if self._fd is not None:
             os.close(self._fd)
@@ -290,55 +365,118 @@ class LoopPassControl:
         base = ctypes.cast(model, ctypes.c_void_p).value
         mem = _SelfMemory()
         try:
+            region = mem.region(base)
+            if region is None or not region[2]:
+                raise RuntimeError("model object is not in a writable memory region")
+            self.allocation_base = region[3]
+            scan_limit = min(self.SCAN_BYTES, region[1] - base)
             pattern = struct.pack("<iIIII", n_phys, core_start, core_end, max_passes, gate_rank)
-            block = self._find(mem, base, pattern)
-            if block is None:
-                raise RuntimeError("loop configuration not found in model object")
+            blocks = self._find(mem, base, pattern, scan_limit)
+            if len(blocks) != 1:
+                raise RuntimeError(f"expected one loop configuration, found {len(blocks)}")
+            block = blocks[0]
             self.passes_addr = block + 12
-            self.n_layer_addr = self._find_n_layer_all(mem, base, block)
+            self.n_layer_addr = self._find_n_layer_all(mem, base, block, region)
+            pass_region = mem.region(self.passes_addr)
+            layer_region = mem.region(self.n_layer_addr)
+            if (
+                pass_region is None
+                or layer_region is None
+                or not pass_region[2]
+                or not layer_region[2]
+                or pass_region[3] != self.allocation_base
+                or layer_region[3] != self.allocation_base
+            ):
+                raise RuntimeError(
+                    "loop fields are outside the verified model memory region "
+                    f"(model={region}, passes={pass_region}, layers={layer_region})"
+                )
+            if ctypes.string_at(self.passes_addr, 4) != struct.pack("<I", max_passes):
+                raise RuntimeError("loop pass field changed during discovery")
+            if ctypes.string_at(self.n_layer_addr, 4) != struct.pack("<I", self.slots(max_passes)):
+                raise RuntimeError("loop layer field changed during discovery")
         finally:
             mem.close()
 
     def slots(self, passes: int) -> int:
         return self.n_phys + (passes - 1) * self.core
 
-    def _find(self, mem: _SelfMemory, base: int, pattern: bytes, limit: int | None = None) -> int | None:
+    def _find(self, mem: _SelfMemory, base: int, pattern: bytes, limit: int) -> list[int]:
         limit = limit or self.SCAN_BYTES
         chunk = 1 << 16
         pos = 0
+        matches = set()
+        carry = b""
         while pos < limit:
-            data = mem.read(base + pos, chunk + len(pattern))
+            data = mem.read(base + pos, min(chunk, limit - pos))
             if not data:
-                return None
-            idx = data.find(pattern)
-            if idx >= 0 and idx % 4 == 0:
-                return base + pos + idx
-            pos += chunk
-        return None
+                break
+            search_data = carry + data
+            data_base = pos - len(carry)
+            search_from = 0
+            while (idx := search_data.find(pattern, search_from)) >= 0:
+                if (data_base + idx) % 4 == 0:
+                    matches.add(base + data_base + idx)
+                search_from = idx + 1
+            carry = search_data[-(len(pattern) - 1) :] if len(pattern) > 1 else b""
+            pos += len(data)
+        return sorted(matches)
 
-    def _find_n_layer_all(self, mem: _SelfMemory, base: int, end: int) -> int:
+    def _find_n_layer_all(
+        self, mem: _SelfMemory, base: int, end: int, region: tuple[int, int, bool, int]
+    ) -> int:
         expected = self.slots(self.max_passes)
         if int(self.llama.llama_model_n_layer(self.model)) != expected:
             raise RuntimeError("unexpected llama_model_n_layer()")
         data = mem.read(base, end - base) or b""
         needle = struct.pack("<I", expected)
         probe = expected + 7
+        matches = []
         for off in range(0, len(data) - 3, 4):
             if data[off : off + 4] != needle:
                 continue
             addr = base + off
-            ctypes.memmove(addr, struct.pack("<I", probe), 4)
-            hit = int(self.llama.llama_model_n_layer(self.model)) == probe
-            ctypes.memmove(addr, needle, 4)
-            if hit:
-                return addr
-        raise RuntimeError("hparams.n_layer_all not found in model object")
+            if addr < region[0] or addr + 4 > region[1]:
+                continue
+            candidate_region = mem.region(addr)
+            if (
+                candidate_region is None
+                or not candidate_region[2]
+                or candidate_region[3] != region[3]
+            ):
+                continue
+            try:
+                ctypes.memmove(addr, struct.pack("<I", probe), 4)
+                if int(self.llama.llama_model_n_layer(self.model)) == probe:
+                    matches.append(addr)
+            finally:
+                ctypes.memmove(addr, needle, 4)
+        if len(matches) != 1:
+            raise RuntimeError(f"expected one hparams.n_layer_all field, found {len(matches)}")
+        return matches[0]
 
     def apply(self, passes: int) -> None:
         if passes == self.current:
             return
-        ctypes.memmove(self.passes_addr, struct.pack("<I", passes), 4)
-        ctypes.memmove(self.n_layer_addr, struct.pack("<I", self.slots(passes)), 4)
+        mem = _SelfMemory()
+        try:
+            for addr in (self.passes_addr, self.n_layer_addr):
+                region = mem.region(addr)
+                if region is None or not region[2] or region[3] != self.allocation_base:
+                    raise RuntimeError("loop field memory protection changed after discovery")
+        finally:
+            mem.close()
+        old_passes = ctypes.string_at(self.passes_addr, 4)
+        old_layers = ctypes.string_at(self.n_layer_addr, 4)
+        try:
+            ctypes.memmove(self.passes_addr, struct.pack("<I", passes), 4)
+            ctypes.memmove(self.n_layer_addr, struct.pack("<I", self.slots(passes)), 4)
+            if int(self.llama.llama_model_n_layer(self.model)) != self.slots(passes):
+                raise RuntimeError("llama_model_n_layer() rejected the requested loop count")
+        except Exception:
+            ctypes.memmove(self.passes_addr, old_passes, 4)
+            ctypes.memmove(self.n_layer_addr, old_layers, 4)
+            raise
         self.current = passes
 
 
@@ -504,21 +642,31 @@ class PassContext:
         self.ctx = L.llama_init_from_model(engine.model, cp)
         if not self.ctx:
             raise RuntimeError(f"failed to create llama.cpp context for {passes} loop passes")
-        self.n_ctx = int(L.llama_n_ctx(self.ctx))
-        self.mem = L.llama_get_memory(self.ctx)
-        self.batch = L.llama_batch_init(self.n_batch, 0, 1)
+        try:
+            self.n_ctx = int(L.llama_n_ctx(self.ctx))
+            self.mem = L.llama_get_memory(self.ctx)
+            self.batch = L.llama_batch_init(self.n_batch, 0, 1)
+        except Exception:
+            L.llama_free(self.ctx)
+            self.ctx = None
+            raise
         self.free_seqs = list(range(self.n_seq_max))
         self.entries: OrderedDict[tuple[int, ...], _Entry] = OrderedDict()
         self.pinned: set[int] = set()
 
     def close(self) -> None:
         L = self.llama
-        if self.batch is not None:
-            L.llama_batch_free(self.batch)
+        try:
+            if self.batch is not None:
+                L.llama_batch_free(self.batch)
+        finally:
             self.batch = None
-        if self.ctx:
-            L.llama_free(self.ctx)
-            self.ctx = None
+            try:
+                if self.ctx:
+                    L.llama_free(self.ctx)
+            finally:
+                self.ctx = None
+                self.mem = None
 
     def _activate(self) -> None:
         self.engine._activate_passes(self.passes)
@@ -876,7 +1024,7 @@ class InklingLoomEngine:
                 bos = int(L.llama_vocab_bos(self.vocab))
             self.bos_token_id = bos
 
-            if self.loop_meta is not None and self.max_num_passes > 1:
+            if self.loop_meta is not None and self.max_num_passes > 1 and _verified_loop_pass_build():
                 try:
                     lm = self.loop_meta
                     self.loop = LoopPassControl(
@@ -886,6 +1034,13 @@ class InklingLoomEngine:
                     print(f"[inky] Loop-pass override unavailable ({exc}); using {self.max_num_passes} passes", flush=True)
                     self.loop = None
                     self.default_num_passes = self.max_num_passes
+            elif self.loop_meta is not None and self.max_num_passes > 1:
+                self.default_num_passes = self.max_num_passes
+                print(
+                    "[inky] Loop-pass control disabled: build is unverified or explicitly disabled "
+                    "(see README)",
+                    flush=True,
+                )
 
             self._context(self.default_num_passes)
             self.load_seconds = round(time.perf_counter() - t0, 2)
@@ -898,6 +1053,20 @@ class InklingLoomEngine:
             )
             self.status = "ready"
         except Exception as exc:
+            for ctx in self._contexts.values():
+                try:
+                    ctx.close()
+                except Exception as cleanup_exc:
+                    print(f"[inky] Context cleanup failed after load error: {cleanup_exc}", flush=True)
+            self._contexts.clear()
+            if self.model is not None and self.llama is not None:
+                try:
+                    self.llama.llama_model_free(self.model)
+                except Exception as cleanup_exc:
+                    print(f"[inky] Model cleanup failed after load error: {cleanup_exc}", flush=True)
+            self.model = None
+            self.vocab = None
+            self.loop = None
             self.error = str(exc)
             self.status = "error"
             raise
@@ -922,11 +1091,11 @@ class InklingLoomEngine:
         if ctx is None:
             try:
                 ctx = PassContext(self, passes)
-            except RuntimeError:
-                # Out of memory: drop the auxiliary pass contexts and retry once
-                for p in [p for p in self._contexts if p != self.default_num_passes]:
-                    self._contexts.pop(p).close()
-                ctx = PassContext(self, passes)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"could not allocate the {passes}-pass context; existing contexts were kept open "
+                    "because they may be in use. Reduce INKY_N_CTX or free GPU memory and restart Inky."
+                ) from exc
             self._contexts[passes] = ctx
         return ctx
 
@@ -1023,6 +1192,13 @@ class InklingLoomEngine:
         tail = ids[-(limit - 1) :] if bos is not None and ids[0] == bos else ids[-limit:]
         return ([bos] + tail) if bos is not None and ids[0] == bos else tail
 
+    def _fit_branches(
+        self, ids: list[int], max_tokens: int, branches: int, n_ctx: int
+    ) -> tuple[list[int], int]:
+        max_tokens = min(max_tokens, max(1, (n_ctx - 24) // branches + 1))
+        reserve = branches * (max_tokens - 1)
+        return self._fit(ids, reserve, n_ctx), max_tokens
+
     def tokenize_text(self, text: str, prepend_bos: bool = False) -> list[dict[str, Any]]:
         ids = self.encode_prompt(text, prepend_bos=prepend_bos)
         return [{"id": tid, "text": self.decode_single_token(tid)} for tid in ids]
@@ -1049,6 +1225,7 @@ class InklingLoomEngine:
         self._require_ready()
         with self._gpu_lock:
             prompt_ids = self.encode_prompt(prompt_text, prepend_bos=prepend_bos)
+            t_all = time.perf_counter()
             if not loop_lens:
                 ctx = self._context(num_passes)
                 prompt_ids = self._fit(prompt_ids, 1, ctx.n_ctx)
@@ -1062,9 +1239,25 @@ class InklingLoomEngine:
                     "entropy": stats["entropy"],
                     "topK": stats["top_k"],
                 }
+            if self.loop is None:
+                ctx = self._context(self.default_num_passes)
+                prompt_ids = self._fit(prompt_ids, 1, ctx.n_ctx)
+                _, lp, _, prefill_ms = ctx.prefill(prompt_ids)
+                stats = _extract_token_stats(lp, int(np.argmax(lp)), top_k, self.decode_single_token)
+                return {
+                    "promptTokens": len(prompt_ids),
+                    "totalMs": round((time.perf_counter() - t_all) * 1000.0, 1),
+                    "passes": [
+                        {
+                            "numPasses": ctx.passes,
+                            "prefillMs": prefill_ms,
+                            "entropy": stats["entropy"],
+                            "topK": stats["top_k"],
+                        }
+                    ],
+                }
 
             passes_out = []
-            t_all = time.perf_counter()
             lens_ctxs = [self._context(p) for p in (1, 2, 3)]
             prompt_ids = self._fit(prompt_ids, 1, min(c.n_ctx for c in lens_ctxs))
             for p, ctx in zip((1, 2, 3), lens_ctxs):
@@ -1096,8 +1289,8 @@ class InklingLoomEngine:
             self._seed(params.seed)
             ctx = self._context(params.num_passes)
             num_passes = ctx.passes
-            prompt_ids = self._fit(
-                self.encode_prompt(prompt_text, prepend_bos=params.prepend_bos), max_tokens, ctx.n_ctx
+            prompt_ids, max_tokens = self._fit_branches(
+                self.encode_prompt(prompt_text, prepend_bos=params.prepend_bos), max_tokens, n, ctx.n_ctx
             )
             parent_seq, init_lp, cached_len, prefill_ms = ctx.prefill(prompt_ids)
 
@@ -1262,7 +1455,12 @@ class InklingLoomEngine:
         with self._gpu_lock:
             t0 = time.perf_counter()
             ctx = self._context(num_passes)
-            prompt_ids = self._fit(self.encode_prompt(prompt_text, prepend_bos=prepend_bos), rollout_tokens, ctx.n_ctx)
+            rollout_tokens = min(rollout_tokens, max(1, (ctx.n_ctx - 24) // k + 1))
+            prompt_ids = self._fit(
+                self.encode_prompt(prompt_text, prepend_bos=prepend_bos),
+                k * (rollout_tokens - 1),
+                ctx.n_ctx,
+            )
             parent_seq, lp_main, cached_len, _ = ctx.prefill(prompt_ids)
 
             lp_p1 = None
@@ -1356,7 +1554,7 @@ class InklingLoomEngine:
         if not target_token_ids:
             return {"tokens": [], "elapsedMs": 0.0}
         if self.loop is None:
-            raise RuntimeError("Loop-pass override is not available with this llama.cpp build")
+            raise RuntimeError("Loop-pass comparisons are unavailable with this llama.cpp build")
 
         with self._gpu_lock:
             t0 = time.perf_counter()
@@ -1499,7 +1697,7 @@ class InklingLoomEngine:
         """Stream 4 simultaneous continuations at 1x, 2x, 3x and 4x loop passes."""
         self._require_ready()
         if self.loop is None:
-            raise RuntimeError("Loop-pass override is not available with this llama.cpp build")
+            raise RuntimeError("Loop-pass comparisons are unavailable with this llama.cpp build")
         pass_levels = [p for p in (1, 2, 3, 4) if p <= self.max_num_passes]
         n = len(pass_levels)
         max_tokens = max(1, min(512, int(params.max_tokens)))

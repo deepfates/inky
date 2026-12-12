@@ -14,5 +14,5 @@ mlx-lm @ git+https://github.com/ml-explore/mlx-lm.git@refs/pull/2086/head ; sys_
 # --- Windows / Linux / llama.cpp (inkling2_loop needs >= 0.3.38) ---
 # Windows: prebuilt bindings; run `python scripts/setup_llama_cpp.py` afterwards for the CUDA libraries.
 llama-cpp-python @ https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.38/llama_cpp_python-0.3.38-py3-none-win_amd64.whl ; sys_platform == "win32"
-# Linux: build with CUDA via CMAKE_ARGS="-DGGML_CUDA=on" pip install -r requirements.txt
-llama-cpp-python>=0.3.38; sys_platform == "linux"
+# Linux: build this pinned version with CUDA via CMAKE_ARGS="-DGGML_CUDA=on" pip install -r requirements.txt
+llama-cpp-python==0.3.38; sys_platform == "linux"

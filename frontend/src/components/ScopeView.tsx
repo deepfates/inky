@@ -22,6 +22,8 @@ interface ScopeViewProps {
   promptText: string;
   sampler: SamplerConfig;
   modelReady: boolean;
+  loopPassControl: boolean;
+  defaultNumPasses: number;
   onSamplerChange: (next: SamplerConfig) => void;
   onAdoptTextBranch: (
     text: string,
@@ -50,6 +52,8 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
   promptText,
   sampler,
   modelReady,
+  loopPassControl,
+  defaultNumPasses,
   onSamplerChange,
   onAdoptTextBranch,
   onForkFromTokenId,
@@ -64,6 +68,7 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
   const [raceLanes, setRaceLanes] = useState<RaceLane[]>(INITIAL_LANES);
   const [racing, setRacing] = useState(false);
   const [raceAbort, setRaceAbort] = useState<AbortController | null>(null);
+  const [raceError, setRaceError] = useState<string | null>(null);
 
   const loadDiagnostics = async () => {
     if (!modelReady) return;
@@ -102,9 +107,10 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
   }, [promptText, coneDepth, sampler.numPasses, modelReady]);
 
   const runLoopRace = async () => {
-    if (!modelReady || racing) return;
+    if (!modelReady || !loopPassControl || racing) return;
     const ctrl = new AbortController();
     setRaceAbort(ctrl);
+    setRaceError(null);
     setRacing(true);
     setRaceLanes(INITIAL_LANES.map((l) => ({ ...l, text: "", tokens: [], done: false })));
 
@@ -140,11 +146,14 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
               return next;
             });
           },
+          onError: setRaceError,
         },
         { mode: "loop_race", overrideN: 4, signal: ctrl.signal }
       );
-    } catch {
-      // aborted
+    } catch (err) {
+      if (!ctrl.signal.aborted) {
+        setRaceError(err instanceof Error ? err.message : "Loop-pass comparison failed.");
+      }
     } finally {
       setRacing(false);
       setRaceAbort(null);
@@ -248,7 +257,11 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
           <div className="scope-card-head">
             <div className="scope-card-title">
               <Layers size={14} />
-              <span>Loop Passes (1 → 2 → 3)</span>
+              <span>
+                {loopPassControl
+                  ? "Loop Passes (1 → 2 → 3)"
+                  : `Loop Passes (fixed at ${defaultNumPasses}×)`}
+              </span>
             </div>
             {waterfall?.passes && (
               <span className="scope-meta" title="Next-word uncertainty across passes">
@@ -266,7 +279,7 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
                   <div className="wf-col-head">
                     <span>
                       Pass {pass.numPasses}
-                      {pass.numPasses === 3 ? " (default)" : ""}
+                      {pass.numPasses === defaultNumPasses ? " (default)" : ""}
                     </span>
                     <span className="wf-ent">{pass.entropy.toFixed(1)}b</span>
                   </div>
@@ -311,32 +324,34 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
             </div>
           ) : null}
 
-          <div className="steer-box">
-            <div className="steer-head">
-              <Sliders size={13} />
-              <span>Loop Strength</span>
-              <span className="steer-val">
-                {sampler.loopAlpha === 0
-                  ? "Default (0.0)"
-                  : sampler.loopAlpha > 0
-                    ? `Stronger (+${sampler.loopAlpha.toFixed(1)})`
-                    : `Lighter (${sampler.loopAlpha.toFixed(1)})`}
-              </span>
+          {loopPassControl && (
+            <div className="steer-box">
+              <div className="steer-head">
+                <Sliders size={13} />
+                <span>Loop Strength</span>
+                <span className="steer-val">
+                  {sampler.loopAlpha === 0
+                    ? "Default (0.0)"
+                    : sampler.loopAlpha > 0
+                      ? `Stronger (+${sampler.loopAlpha.toFixed(1)})`
+                      : `Lighter (${sampler.loopAlpha.toFixed(1)})`}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-1.0}
+                max={1.4}
+                step={0.1}
+                value={sampler.loopAlpha}
+                onChange={(e) =>
+                  onSamplerChange({ ...sampler, loopAlpha: Number(e.target.value) })
+                }
+              />
+              <div className="steer-hint">
+                Amplifies or softens the difference between 3 passes and 1 pass when generating branches.
+              </div>
             </div>
-            <input
-              type="range"
-              min={-1.0}
-              max={1.4}
-              step={0.1}
-              value={sampler.loopAlpha}
-              onChange={(e) =>
-                onSamplerChange({ ...sampler, loopAlpha: Number(e.target.value) })
-              }
-            />
-            <div className="steer-hint">
-              Amplifies or softens the difference between 3 passes and 1 pass when generating branches.
-            </div>
-          </div>
+          )}
         </section>
       </div>
 
@@ -347,7 +362,9 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
             <Layers size={14} />
             <span>Compare Loop Passes</span>
           </div>
-          {racing ? (
+          {!loopPassControl ? (
+            <span className="scope-meta">Pass comparisons unavailable for this llama.cpp build</span>
+          ) : racing ? (
             <button
               className="btn-danger btn-sm"
               onClick={() => raceAbort?.abort()}
@@ -365,43 +382,51 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
           )}
         </div>
 
-        <div className="race-grid">
-          {raceLanes.map((lane) => (
-            <div key={lane.passes} className="race-lane">
-              <div className="race-lane-head">
-                <span className="race-lane-label">{lane.label}</span>
-                {lane.text && !racing && (
-                  <button
-                    className="btn-secondary btn-xs"
-                    onClick={() =>
-                      onAdoptTextBranch(lane.text, lane.tokens, {
-                        numPasses: lane.passes,
-                      })
-                    }
-                  >
-                    Use Branch
-                  </button>
-                )}
+        {raceError && <div className="scope-placeholder">{raceError}</div>}
+
+        {loopPassControl ? (
+          <div className="race-grid">
+            {raceLanes.map((lane) => (
+              <div key={lane.passes} className="race-lane">
+                <div className="race-lane-head">
+                  <span className="race-lane-label">{lane.label}</span>
+                  {lane.text && !racing && (
+                    <button
+                      className="btn-secondary btn-xs"
+                      onClick={() =>
+                        onAdoptTextBranch(lane.text, lane.tokens, {
+                          numPasses: lane.passes,
+                        })
+                      }
+                    >
+                      Use Branch
+                    </button>
+                  )}
+                </div>
+                <div className="race-lane-body">
+                  {lane.text ? (
+                    <>
+                      {lane.text.replace(/^ /, "").replace(/<\|endoftext\|>/g, "")}
+                      {lane.text.includes("<|endoftext|>") && (
+                        <span className="eos-badge" title="<|endoftext|>">
+                          END
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="race-placeholder">
+                      Generate side-by-side continuations at 1, 2, 3, and 4 loop passes from your current cursor.
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="race-lane-body">
-                {lane.text ? (
-                  <>
-                    {lane.text.replace(/^ /, "").replace(/<\|endoftext\|>/g, "")}
-                    {lane.text.includes("<|endoftext|>") && (
-                      <span className="eos-badge" title="<|endoftext|>">
-                        END
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <span className="race-placeholder">
-                    Generate side-by-side continuations at 1, 2, 3, and 4 loop passes from your current cursor.
-                  </span>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        ) : (
+          <div className="scope-placeholder">
+            This build can report only the fixed {defaultNumPasses}× pass count; cross-pass comparisons are disabled.
+          </div>
+        )}
       </section>
     </div>
   );

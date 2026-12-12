@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ChevronDown, ChevronUp, GitBranch, Sliders, Square } from "lucide-react";
 import type { SamplerConfig } from "../types";
 import { modKey } from "../utils/platform";
@@ -7,6 +7,8 @@ interface SamplerBarProps {
   sampler: SamplerConfig;
   isGenerating: boolean;
   modelReady?: boolean;
+  loopPassControl?: boolean;
+  defaultNumPasses?: number;
   onChange: (next: SamplerConfig) => void;
   onSprout: () => void;
   onStop: () => void;
@@ -35,6 +37,8 @@ export const SamplerBar: React.FC<SamplerBarProps> = ({
   sampler,
   isGenerating,
   modelReady = true,
+  loopPassControl = true,
+  defaultNumPasses = 3,
   onChange,
   onSprout,
   onStop,
@@ -44,6 +48,12 @@ export const SamplerBar: React.FC<SamplerBarProps> = ({
   const set = <K extends keyof SamplerConfig>(key: K, val: SamplerConfig[K]) => {
     onChange({ ...sampler, [key]: val });
   };
+
+  useEffect(() => {
+    if (!loopPassControl && (sampler.loopAlpha !== 0 || sampler.numPasses !== defaultNumPasses)) {
+      onChange({ ...sampler, loopAlpha: 0, numPasses: defaultNumPasses });
+    }
+  }, [defaultNumPasses, loopPassControl, onChange, sampler]);
 
   return (
     <div className="sampler-bar">
@@ -70,7 +80,7 @@ export const SamplerBar: React.FC<SamplerBarProps> = ({
           <span>·</span>
           <span>T {sampler.temperature.toFixed(2)}</span>
           <span>·</span>
-          <span>{sampler.numPasses}×</span>
+          <span>{loopPassControl ? `${sampler.numPasses}×` : `${defaultNumPasses}× fixed`}</span>
         </div>
 
         <div className="sampler-field sampler-desktop-only">
@@ -113,21 +123,25 @@ export const SamplerBar: React.FC<SamplerBarProps> = ({
         </div>
 
         <div className="sampler-field sampler-desktop-only">
-          <label title="Number of loop passes through middle layers (default = 3)">Passes</label>
-          <div className="loop-pills">
-            {[1, 2, 3, 4].map((p) => (
-              <button
-                key={p}
-                className={`loop-pill ${sampler.numPasses === p ? "active" : ""}`}
-                onClick={() => set("numPasses", p)}
-              >
-                {p}×
-              </button>
-            ))}
-          </div>
+          <label title="Number of loop passes through the model's middle layers">Passes</label>
+          {loopPassControl ? (
+            <div className="loop-pills">
+              {[1, 2, 3, 4].map((p) => (
+                <button
+                  key={p}
+                  className={`loop-pill ${sampler.numPasses === p ? "active" : ""}`}
+                  onClick={() => set("numPasses", p)}
+                >
+                  {p}×
+                </button>
+              ))}
+            </div>
+          ) : (
+            <span className="sampler-val">{defaultNumPasses}× fixed</span>
+          )}
         </div>
 
-        {sampler.loopAlpha !== 0 && (
+        {loopPassControl && sampler.loopAlpha !== 0 && (
           <span className="alpha-pill" title="Loop strength adjustment active">
             Strength {sampler.loopAlpha > 0 ? `+${sampler.loopAlpha.toFixed(1)}` : sampler.loopAlpha.toFixed(1)}
           </span>
@@ -184,17 +198,21 @@ export const SamplerBar: React.FC<SamplerBarProps> = ({
             </div>
             <div className="sampler-field">
               <label>Passes</label>
-              <div className="loop-pills">
-                {[1, 2, 3, 4].map((p) => (
-                  <button
-                    key={p}
-                    className={`loop-pill ${sampler.numPasses === p ? "active" : ""}`}
-                    onClick={() => set("numPasses", p)}
-                  >
-                    {p}×
-                  </button>
-                ))}
-              </div>
+              {loopPassControl ? (
+                <div className="loop-pills">
+                  {[1, 2, 3, 4].map((p) => (
+                    <button
+                      key={p}
+                      className={`loop-pill ${sampler.numPasses === p ? "active" : ""}`}
+                      onClick={() => set("numPasses", p)}
+                    >
+                      {p}×
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span className="sampler-val">{defaultNumPasses}× fixed</span>
+              )}
             </div>
           </div>
 
@@ -204,7 +222,14 @@ export const SamplerBar: React.FC<SamplerBarProps> = ({
               <button
                 key={p.name}
                 className="preset-chip"
-                onClick={() => onChange({ ...sampler, ...p.patch })}
+                disabled={!loopPassControl && p.patch.loopAlpha !== undefined && p.patch.loopAlpha !== 0}
+                onClick={() =>
+                  onChange({
+                    ...sampler,
+                    ...p.patch,
+                    ...(!loopPassControl ? { loopAlpha: 0, numPasses: defaultNumPasses } : {}),
+                  })
+                }
               >
                 {p.name}
               </button>
@@ -260,17 +285,19 @@ export const SamplerBar: React.FC<SamplerBarProps> = ({
               />
             </div>
 
-            <div className="sampler-field">
-              <label title="Amplify or soften the effect of looping">Loop Strength</label>
-              <input
-                type="number"
-                min={-1.0}
-                max={1.5}
-                step={0.1}
-                value={sampler.loopAlpha}
-                onChange={(e) => set("loopAlpha", Number(e.target.value))}
-              />
-            </div>
+            {loopPassControl && (
+              <div className="sampler-field">
+                <label title="Amplify or soften the effect of looping">Loop Strength</label>
+                <input
+                  type="number"
+                  min={-1.0}
+                  max={1.5}
+                  step={0.1}
+                  value={sampler.loopAlpha}
+                  onChange={(e) => set("loopAlpha", Number(e.target.value))}
+                />
+              </div>
+            )}
 
             <div className="sampler-field">
               <label>Seed</label>

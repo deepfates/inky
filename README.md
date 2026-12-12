@@ -103,7 +103,7 @@ cd backend
 py -3.13 -m venv .venv
 .venv\Scripts\python -m pip install --upgrade pip
 .venv\Scripts\python -m pip install -r requirements.txt
-# Fetch the CUDA build of llama.cpp that matches the installed bindings
+# Fetch the tested CUDA DLL build for the pinned Python bindings
 .venv\Scripts\python scripts\setup_llama_cpp.py
 
 # 2. Build the web interface
@@ -117,6 +117,8 @@ cd ..
 ```
 
 On first launch, Inky downloads [`AtomicChat/Inkling-2-Mini-Base-GGUF`](https://huggingface.co/AtomicChat/Inkling-2-Mini-Base-GGUF)'s `Inkling-2-Mini-Base-AD-IQ2_XXS.gguf` (~10.5 GB). With more VRAM, pick a larger quant with `INKLING_GGUF_FILE` (for example `Inkling-2-Mini-Base-AD-Q4_K.gguf`), or point `INKLING_MODEL_ID` at a `.gguf` you already have. Inky measures free VRAM at startup and keeps as many MoE expert layers on the GPU as fit, leaving the rest in system RAM.
+
+**Loop-pass controls:** Runtime pass switching relies on guarded introspection of llama.cpp's private model structure; this is not a supported llama.cpp API and may stop working or be unsafe if that library build changes. Windows enables it only for the pinned, hash-verified Python/DLL pair from the setup script and disables it if the checks fail. Set `INKY_DISABLE_LOOP_PASS_CONTROL=1` to opt out. On Linux, pass switching is off unless `INKY_ENABLE_UNVERIFIED_LOOP_PASS_CONTROL=1` is explicitly set for a build you have independently verified. Without it, Inky uses one fixed pass count and disables cross-pass comparisons.
 
 ### Install & Run (Linux + NVIDIA)
 
@@ -148,6 +150,8 @@ This binds to `0.0.0.0:8765` and prints your computer's local network and Tailsc
 | `INKY_N_CTX` | `8192` | llama.cpp: context window (longer documents keep their most recent tokens) |
 | `INKY_KV_TYPE` | `q8_0` | llama.cpp: KV cache precision (`q8_0` or `f16`) |
 | `INKY_MAX_LOOP_PASSES` | `4` | llama.cpp: highest loop-pass count available to the pass selector and Inspect |
+| `INKY_DISABLE_LOOP_PASS_CONTROL` | unset | llama.cpp: disable private-structure loop-pass switching |
+| `INKY_ENABLE_UNVERIFIED_LOOP_PASS_CONTROL` | unset | llama.cpp/Linux: explicitly allow private-structure pass switching on a non-Windows build without the verified DLL manifest |
 | `LLAMA_CPP_LIB_PATH` | `backend/vendor/llama.cpp` | llama.cpp: folder containing the llama.cpp libraries to use |
 
 ---
