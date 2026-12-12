@@ -4,7 +4,7 @@
 
 Inky is a fast, local branching writing app for Apple Silicon Macs and NVIDIA-equipped Windows/Linux PCs, built for Thinking Machines Lab's [`Inkling-2-Mini-Base`](https://huggingface.co/thinkingmachines/Inkling-2-Mini-Base).
 
-Instead of chatting back and forth with an assistant, you write a few lines, generate several continuations at once, click any word to explore what the model almost said, and navigate your whole draft as a living tree. Everything runs locally on your machine—no API keys, no rate limits, and nothing leaves your computer.
+Instead of chatting back and forth with an assistant, you write a few lines, generate several continuations at once, click any word to explore what the model almost said, and navigate your whole draft as a living tree. Everything runs locally on your Mac—no API keys, no rate limits, and nothing leaves your machine.
 
 ![Inky in Braun theme showing the vertical tree map, continuous writing column, docked parallel branches, and lookahead preview](docs/screenshots/hero-braun.png)
 
