@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -125,7 +126,46 @@ def _safe_load_model() -> None:
         print(f"[inky] Failed to load model: {exc}", flush=True)
 
 
+class _SmartGZipMiddleware:
+    """GZip large JSON & static responses (e.g. multi-MB looms over Wi-Fi) without buffering SSE."""
+
+    def __init__(self, app_asgi: Any, minimum_size: int = 1024):
+        self.app_asgi = app_asgi
+        self.gzip = GZipMiddleware(app_asgi, minimum_size=minimum_size)
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http" and scope.get("path") == "/api/generate":
+            await self.app_asgi(scope, receive, send)
+        else:
+            await self.gzip(scope, receive, send)
+
+
 app = FastAPI(title="Inky", lifespan=lifespan)
+app.add_middleware(_SmartGZipMiddleware, minimum_size=1024)
+
+
+async def _run_cancellable_gpu(request: Request, fn: Any, *args: Any) -> Any:
+    """Run a GPU call on gpu_executor and set cancel_event immediately if client disconnects."""
+    cancel_event = threading.Event()
+    loop = asyncio.get_running_loop()
+    fut = loop.run_in_executor(gpu_executor, fn, *args, cancel_event)
+
+    async def watch_disconnect() -> None:
+        while not fut.done():
+            if await request.is_disconnected():
+                cancel_event.set()
+                return
+            await asyncio.sleep(0.12)
+
+    watcher = asyncio.create_task(watch_disconnect())
+    try:
+        return await fut
+    finally:
+        watcher.cancel()
+        try:
+            await watcher
+        except asyncio.CancelledError:
+            pass
 
 
 class GenerateRequest(BaseModel):
@@ -219,13 +259,12 @@ async def api_tokenize(req: TokenizeRequest) -> dict[str, Any]:
 
 
 @app.post("/api/probe")
-async def api_probe(req: ProbeRequest) -> dict[str, Any]:
+async def api_probe(req: ProbeRequest, request: Request) -> dict[str, Any]:
     if engine.status != "ready":
         raise HTTPException(status_code=503, detail="Model is not loaded yet.")
     try:
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            gpu_executor,
+        return await _run_cancellable_gpu(
+            request,
             engine.probe_next_tokens,
             req.prompt,
             req.topK,
@@ -233,6 +272,8 @@ async def api_probe(req: ProbeRequest) -> dict[str, Any]:
             req.numPasses,
             req.prependBos,
         )
+    except InterruptedError:
+        raise HTTPException(status_code=499, detail="Request cancelled")
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -282,13 +323,12 @@ async def api_loop_diff(req: LoopDiffRequest) -> dict[str, Any]:
 
 
 @app.post("/api/cone")
-async def api_cone(req: ConeRequest) -> dict[str, Any]:
+async def api_cone(req: ConeRequest, request: Request) -> dict[str, Any]:
     if engine.status != "ready":
         raise HTTPException(status_code=503, detail="Model is not loaded yet.")
     try:
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            gpu_executor,
+        return await _run_cancellable_gpu(
+            request,
             engine.compute_cone,
             req.prompt,
             req.depth,
@@ -297,6 +337,8 @@ async def api_cone(req: ConeRequest) -> dict[str, Any]:
             req.numPasses,
             req.prependBos,
         )
+    except InterruptedError:
+        raise HTTPException(status_code=499, detail="Request cancelled")
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

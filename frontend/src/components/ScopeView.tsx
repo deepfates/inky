@@ -321,25 +321,34 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
   const [raceAbort, setRaceAbort] = useState<AbortController | null>(null);
   const diagSeqRef = useRef(0);
   const coneSeqRef = useRef(0);
+  const probeAbortRef = useRef<AbortController | null>(null);
+  const coneAbortRef = useRef<AbortController | null>(null);
+  const isLongPrompt = promptText.length >= 10000;
 
-  const loadProbe = async () => {
+  const loadProbe = async (forceFullLoopLens = false) => {
     if (fixtureWaterfall) {
       setWaterfall(fixtureWaterfall);
       return;
     }
     if (!modelReady) return;
+    probeAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    probeAbortRef.current = ctrl;
     const seq = ++diagSeqRef.current;
     setWfLoading(true);
+    const wantLoopLens = loopControl && (!isLongPrompt || forceFullLoopLens);
     try {
       const wf = await probeNextTokens({
         prompt: promptText,
         topK: 32,
-        loopLens: loopControl,
+        loopLens: wantLoopLens,
+        numPasses: loopControl ? inspectPass : sampler.numPasses,
         prependBos: sampler.prependBos,
+        signal: ctrl.signal,
       });
       if (seq === diagSeqRef.current) setWaterfall(wf);
     } catch {
-      // handled in empty state
+      // aborted or handled in empty state
     } finally {
       if (seq === diagSeqRef.current) setWfLoading(false);
     }
@@ -351,6 +360,9 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
       return;
     }
     if (!modelReady) return;
+    coneAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    coneAbortRef.current = ctrl;
     const seq = ++coneSeqRef.current;
     setConeLoading(true);
     try {
@@ -361,26 +373,33 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
         topP: 0.85,
         numPasses: loopControl ? inspectPass : sampler.numPasses,
         prependBos: sampler.prependBos,
+        signal: ctrl.signal,
       });
       if (seq === coneSeqRef.current) setCone(c);
     } catch {
-      // handled in empty state
+      // aborted or handled in empty state
     } finally {
       if (seq === coneSeqRef.current) setConeLoading(false);
     }
   };
 
   const loadDiagnostics = async () => {
-    await Promise.all([loadProbe(), loadCone()]);
+    await Promise.all([loadProbe(false), loadCone()]);
   };
 
   useEffect(() => {
-    loadProbe();
+    loadProbe(false);
+    return () => {
+      probeAbortRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [promptText, modelReady, loopControl, sampler.prependBos, fixtureWaterfall]);
 
   useEffect(() => {
     loadCone();
+    return () => {
+      coneAbortRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [promptText, coneDepth, inspectPass, sampler.numPasses, modelReady, loopControl, sampler.prependBos, fixtureCone]);
 
@@ -555,6 +574,14 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
                     </button>
                   ))}
                 </div>
+              ) : loopControl && isLongPrompt && waterfall && !wfLoading ? (
+                <button
+                  className="btn-ghost btn-xs"
+                  onClick={() => loadProbe(true)}
+                  title="Also run 1× and 2× passes to compare loop depth and enable live Loop Strength EQ"
+                >
+                  Compare 1–3×
+                </button>
               ) : liveSpectrum.rows.length > 0 ? (
                 <span className="scope-meta">
                   {liveSpectrum.keptCount} active
@@ -682,9 +709,13 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
                   max={1.4}
                   step={0.1}
                   value={sampler.loopAlpha}
-                  onChange={(e) =>
-                    onSamplerChange({ ...sampler, loopAlpha: Number(e.target.value) })
-                  }
+                  onChange={(e) => {
+                    const nextAlpha = Number(e.target.value);
+                    onSamplerChange({ ...sampler, loopAlpha: nextAlpha });
+                    if (Math.abs(nextAlpha) > 0.01 && isLongPrompt && !waterfall?.passes && !wfLoading) {
+                      loadProbe(true);
+                    }
+                  }}
                 />
               </div>
             )}

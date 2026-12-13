@@ -180,7 +180,7 @@ class TestMlxInvariants(unittest.TestCase):
         }
         lps = {p: v - mx.logsumexp(v) for p, v in raw.items()}
 
-        def fake_eval(_ids, num_passes):
+        def fake_eval(_ids, num_passes, **_kwargs):
             return (lps[num_passes], [], 0, 1.0)
 
         with mock.patch.object(e, "_eval_last_token_logits", side_effect=fake_eval):
@@ -278,6 +278,34 @@ class TestMlxInvariants(unittest.TestCase):
         self.assertGreaterEqual(len(fork_items), 1, "Expected branch 0 to finish with finishReason='fork'")
         for (_, key_tokens), cached_list in e.prefix_cache._store.items():
             self.assertEqual(tuple(cached_list[0].tokens), key_tokens)
+
+    def test_prefix_cache_byte_budget_evicts_oldest_entries(self):
+        """PrefixCacheStore must honor max_bytes while keeping at least the newest entry."""
+        class _SizedCache:
+            def __init__(self, nbytes: int):
+                self.nbytes = nbytes
+                self.state = [nbytes]
+
+            @classmethod
+            def from_state(cls, state):
+                return cls(state[0])
+
+        store = eng_mod.PrefixCacheStore(max_entries=10, max_bytes=1000)
+        store.put(3, [1, 2], [_SizedCache(400)])
+        store.put(3, [1, 2, 3], [_SizedCache(400)])
+        self.assertEqual(len(store), 2)
+        self.assertEqual(store.total_bytes(), 800)
+
+        # Adding a 500-byte entry exceeds 1000 bytes -> oldest 400-byte entry must be evicted!
+        store.put(3, [1, 2, 3, 4], [_SizedCache(500)])
+        self.assertEqual(len(store), 2)
+        self.assertEqual(store.total_bytes(), 900)
+        self.assertNotIn((3, (1, 2)), store._store)
+
+        # Single oversized entry is still retained so active prompt stays warm
+        store.put(3, [9], [_SizedCache(2500)])
+        self.assertEqual(len(store), 1)
+        self.assertEqual(store.total_bytes(), 2500)
 
 
 if __name__ == "__main__":

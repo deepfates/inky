@@ -176,19 +176,43 @@ export const VerticalMap: React.FC<VerticalMapProps> = ({
   }, [layout.nodes, tree.activeNodeId, triggerSmoothCamera]);
 
   // Fit ONLY on document switch, hoist switch, or initial mount — never yanking camera on resize or click!
+  // On huge trees where fitting all nodes would shrink bars below 0.42x, frame the active turn
+  // cleanly at a readable scale (Fit button still zooms out to bird's-eye on demand).
+  const justFittedRef = useRef(false);
   useEffect(() => {
     if (viewportSize.w === 0 || viewportSize.h === 0 || layout.nodes.length === 0) return;
     const fitKey = `${tree.id}|${hoistRootId || ""}|${compact}`;
     if (hasFittedKeyRef.current !== fitKey) {
       hasFittedKeyRef.current = fitKey;
-      const next = computeFitTransform();
-      if (next) setTransform(next);
+      let next = computeFitTransform();
+      if (next && next.scale < 0.42) {
+        const container = containerRef.current;
+        const target = layout.nodes.find((n) => n.id === tree.activeNodeId);
+        if (container && target) {
+          const rect = container.getBoundingClientRect();
+          const readableScale = compact ? 0.72 : 0.9;
+          next = {
+            scale: readableScale,
+            x: rect.width * 0.5 - (target.x + target.w / 2) * readableScale,
+            y: rect.height * 0.42 - (target.y + target.h / 2) * readableScale,
+          };
+        }
+      }
+      if (next) {
+        transformRef.current = next;
+        justFittedRef.current = true;
+        setTransform(next);
+      }
     }
-  }, [tree.id, hoistRootId, compact, viewportSize.w, viewportSize.h, layout.nodes.length, computeFitTransform]);
+  }, [tree.id, tree.activeNodeId, hoistRootId, compact, viewportSize.w, viewportSize.h, layout.nodes, computeFitTransform]);
 
   // Gently pan to keep newly selected node visible ONLY if it is genuinely offscreen
   useEffect(() => {
     if (viewportSize.w === 0) return;
+    if (justFittedRef.current) {
+      justFittedRef.current = false;
+      return;
+    }
     const container = containerRef.current;
     const target = layout.nodes.find((n) => n.id === tree.activeNodeId);
     if (!container || !target) return;
@@ -680,9 +704,13 @@ export const VerticalMap: React.FC<VerticalMapProps> = ({
                   {childNum !== undefined && (
                     <text
                       x={vn.x + vn.w / 2}
-                      y={vn.y - 4}
+                      y={vn.y - 5}
                       textAnchor="middle"
                       fill={isDownTarget || isHovered ? "var(--accent)" : "var(--text-muted)"}
+                      stroke="var(--bg-map)"
+                      strokeWidth={3.5}
+                      strokeLinejoin="round"
+                      paintOrder="stroke"
                       fontSize="11"
                       fontFamily="JetBrains Mono, monospace"
                       fontWeight={isDownTarget || isHovered ? "700" : "500"}

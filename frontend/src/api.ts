@@ -79,6 +79,7 @@ export async function probeNextTokens(params: {
   loopLens?: boolean;
   numPasses?: number;
   prependBos?: boolean;
+  signal?: AbortSignal;
 }): Promise<ProbeResponse> {
   const res = await fetch(`${BASE}/api/probe`, {
     method: "POST",
@@ -90,6 +91,7 @@ export async function probeNextTokens(params: {
       numPasses: params.numPasses ?? 3,
       prependBos: params.prependBos ?? true,
     }),
+    signal: params.signal,
   });
   if (!res.ok) {
     const text = await res.text();
@@ -155,6 +157,7 @@ export async function fetchCone(params: {
   topP?: number;
   numPasses?: number;
   prependBos?: boolean;
+  signal?: AbortSignal;
 }): Promise<ConeResponse> {
   const res = await fetch(`${BASE}/api/cone`, {
     method: "POST",
@@ -167,6 +170,7 @@ export async function fetchCone(params: {
       numPasses: params.numPasses ?? 3,
       prependBos: params.prependBos ?? true,
     }),
+    signal: params.signal,
   });
   if (!res.ok) {
     const text = await res.text();

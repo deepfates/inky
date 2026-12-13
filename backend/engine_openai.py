@@ -334,6 +334,7 @@ class OpenAICompletionsEngine:
         loop_lens: bool = False,
         num_passes: int = 1,
         prepend_bos: bool = True,
+        cancel_event: Any = None,
     ) -> dict[str, Any]:
         if self.status != "ready":
             raise RuntimeError(f"Model not ready (status={self.status})")
@@ -626,6 +627,7 @@ class OpenAICompletionsEngine:
         top_p: float = 0.85,
         num_passes: int = 1,
         prepend_bos: bool = True,
+        cancel_event: Any = None,
     ) -> dict[str, Any]:
         if self.status != "ready":
             raise RuntimeError(f"Model not ready (status={self.status})")

@@ -132,15 +132,28 @@ export const LoomColumn: React.FC<LoomColumnProps> = ({
     if (takesRowRef.current) takesRowRef.current.scrollLeft = 0;
   }, [activeNode?.id]);
 
-  // Keep the trailing edge of the active turn visible right above docked Branches
+  // Keep the trailing edge of the active turn visible right above docked Branches.
+  // Use instant jump on document load or long distances (>1200px) so 50-turn looms never stall mid-scroll.
   const childCount = activeNode?.children.length ?? 0;
+  const lastScrolledTreeRef = useRef<string | null>(null);
   useEffect(() => {
     const el = proseScrollRef.current;
     if (!el || editingNodeId) return;
+    const isNewTree = lastScrolledTreeRef.current !== tree.id;
+    lastScrolledTreeRef.current = tree.id;
+    const scrollToBottom = () => {
+      const target = Math.max(0, el.scrollHeight - el.clientHeight);
+      const dist = Math.abs(target - el.scrollTop);
+      el.scrollTo({
+        top: el.scrollHeight,
+        behavior: isNewTree || dist > 1200 ? "instant" : "smooth",
+      });
+    };
     requestAnimationFrame(() => {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      scrollToBottom();
+      if (isNewTree) requestAnimationFrame(scrollToBottom);
     });
-  }, [activeNode?.id, childCount, hoveredHorizon?.tokenId, editingNodeId]);
+  }, [tree.id, activeNode?.id, childCount, hoveredHorizon?.tokenId, editingNodeId]);
 
   const stepSibling = (dir: -1 | 1) => {
     if (siblings.length <= 1 || sibIdx < 0) return;
@@ -678,19 +691,30 @@ export const LoomColumn: React.FC<LoomColumnProps> = ({
                 ) : (
                   <span
                     className="spine-body"
+                    onClick={!isActive ? () => onSelectNode(node.id) : undefined}
                     onDoubleClick={() => startEdit(node)}
-                    title="Click any generated word for alternatives · double-click to edit"
+                    title={
+                      isActive
+                        ? "Click any generated word for alternatives · double-click to edit"
+                        : `Click to jump to turn ${idx} · double-click to edit`
+                    }
                   >
-                    <TokenHeatmapText
-                      node={node}
-                      lens={isActive ? lens : "clean"}
-                      interactive={true}
-                      externalHighlightIdx={isActive ? sparkHoverIdx : null}
-                      externalOpenIdx={isActive ? sparkOpenIdx : null}
-                      onClearExternalOpen={() => setSparkOpenIdx(null)}
-                      onForkAtToken={onForkAtToken}
-                      isGenerating={isGenerating}
-                    />
+                    {isActive ? (
+                      <TokenHeatmapText
+                        node={node}
+                        lens={lens}
+                        interactive={true}
+                        externalHighlightIdx={sparkHoverIdx}
+                        externalOpenIdx={sparkOpenIdx}
+                        onClearExternalOpen={() => setSparkOpenIdx(null)}
+                        onForkAtToken={onForkAtToken}
+                        isGenerating={isGenerating}
+                      />
+                    ) : (
+                      <span className="token-stream-text">
+                        {(node.text || "").replace(/<\|endoftext\|>/g, "")}
+                      </span>
+                    )}
                     {isStreaming && (
                       <span
                         className="live-caret"

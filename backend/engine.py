@@ -70,10 +70,11 @@ def clone_prompt_cache(cache: list[Any]) -> list[Any]:
 
 
 class PrefixCacheStore:
-    """LRU store of (num_passes, token_ids_tuple) -> prompt_cache."""
+    """LRU store of (num_passes, token_ids_tuple) -> prompt_cache with entry + byte budgets."""
 
-    def __init__(self, max_entries: int = 24):
+    def __init__(self, max_entries: int = 24, max_bytes: int = 2 * 1024**3):
         self.max_entries = max_entries
+        self.max_bytes = max_bytes
         self._store: OrderedDict[tuple[int, tuple[int, ...]], list[Any]] = OrderedDict()
 
     def clear(self) -> None:
@@ -132,6 +133,8 @@ class PrefixCacheStore:
         self._store[key] = clone_prompt_cache(cache)
         self._store.move_to_end(key)
         while len(self._store) > self.max_entries:
+            self._store.popitem(last=False)
+        while len(self._store) > 1 and self.total_bytes() > self.max_bytes:
             self._store.popitem(last=False)
 
 
@@ -406,6 +409,8 @@ class InklingLoomEngine:
         token_ids: list[int],
         num_passes: int,
         prefill_step_size: int = 1024,
+        store_cache: bool = True,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[list[Any], int, float]:
         """Prefill `token_ids` into a cache (reusing longest cached prefix).
 
@@ -420,29 +425,42 @@ class InklingLoomEngine:
         remaining = token_ids[cached_len:]
         pos = 0
         while pos < len(remaining):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Request cancelled during prefill")
             chunk = remaining[pos : pos + prefill_step_size]
             x = mx.array(chunk, dtype=mx.int32)[None]
             self.model(x, cache=cache)
             mx.eval([c.state for c in cache])
             pos += len(chunk)
 
-        if remaining:
+        if remaining and store_cache:
             self.prefix_cache.put(num_passes, token_ids, cache)
 
         prefill_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         return cache, cached_len, prefill_ms
 
     def _eval_last_token_logits(
-        self, prompt_ids: list[int], num_passes: int
+        self,
+        prompt_ids: list[int],
+        num_passes: int,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[mx.array, list[Any], int, float]:
-        """Prefill prompt_ids[:-1] (cached), then evaluate prompt_ids[-1] to get next-token logprobs & full cache."""
+        """Prefill prompt_ids[:-1] (without double-caching), then evaluate prompt_ids[-1] & cache full prompt."""
         t0 = time.perf_counter()
         if len(prompt_ids) > 1:
             prefix = prompt_ids[:-1]
-            cache, cached_len, _ = self._prefill_to_cache(prefix, num_passes)
+            cache, cached_len, _ = self._prefill_to_cache(
+                prefix,
+                num_passes,
+                store_cache=False,
+                cancel_event=cancel_event,
+            )
         else:
             cache = make_prompt_cache(self.model)
             cached_len = 0
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Request cancelled before final token")
 
         last_tok = mx.array([[prompt_ids[-1]]], dtype=mx.int32)
         logits = self.model(last_tok, cache=cache)[:, -1, :].squeeze(0)
@@ -459,19 +477,22 @@ class InklingLoomEngine:
         loop_lens: bool = False,
         num_passes: int = 3,
         prepend_bos: bool = True,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Return exact next-token probability distribution (and optional Loop-Lens Pass 1/2/3 comparison)."""
         if self.status != "ready":
             raise RuntimeError(f"Model not ready (status={self.status})")
 
         with self._gpu_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Request cancelled")
             prompt_ids = self.encode_prompt(prompt_text, prepend_bos=prepend_bos)
             prev_passes = self.default_num_passes
             try:
                 if not loop_lens:
                     prev_passes = self._set_num_passes(num_passes)
                     logprobs, _, cached_len, prefill_ms = self._eval_last_token_logits(
-                        prompt_ids, num_passes
+                        prompt_ids, num_passes, cancel_event=cancel_event
                     )
                     top_id = int(mx.argmax(logprobs).item())
                     stats = _extract_token_stats(
@@ -497,9 +518,11 @@ class InklingLoomEngine:
                 lps_by_pass: dict[int, mx.array] = {}
                 t_all = time.perf_counter()
                 for p in (1, 2, 3):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("Request cancelled")
                     self._set_num_passes(p)
                     logprobs, _, cached_len, prefill_ms = self._eval_last_token_logits(
-                        prompt_ids, p
+                        prompt_ids, p, cancel_event=cancel_event
                     )
                     lps_by_pass[p] = logprobs
                     top_id = int(mx.argmax(logprobs).item())
@@ -1161,6 +1184,7 @@ class InklingLoomEngine:
         top_p: float = 0.85,
         num_passes: int = 3,
         prepend_bos: bool = True,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Local Logitloom: expand a bounded recursive token probability cone from the cursor."""
         if self.status != "ready":
@@ -1171,6 +1195,8 @@ class InklingLoomEngine:
         num_passes = max(1, min(6, int(num_passes)))
 
         with self._gpu_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Request cancelled")
             prev_passes = self._set_num_passes(num_passes)
             t0 = time.perf_counter()
             expansions = 0
@@ -1178,7 +1204,7 @@ class InklingLoomEngine:
             try:
                 prompt_ids = self.encode_prompt(prompt_text, prepend_bos=prepend_bos)
                 root_lp, root_cache, cached_len, _ = self._eval_last_token_logits(
-                    prompt_ids, num_passes
+                    prompt_ids, num_passes, cancel_event=cancel_event
                 )
 
                 def select_children(lp: mx.array) -> tuple[float, list[dict[str, Any]]]:
@@ -1197,9 +1223,13 @@ class InklingLoomEngine:
                     lp: mx.array, cache: list[Any], cur_depth: int, parent_cum: float
                 ) -> tuple[float, list[dict[str, Any]]]:
                     nonlocal expansions
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("Request cancelled")
                     ent, opts = select_children(lp)
                     nodes = []
                     for opt in opts:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise InterruptedError("Request cancelled")
                         cum_p = parent_cum * opt["prob"]
                         node = {
                             "tokenId": opt["id"],
