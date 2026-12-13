@@ -544,7 +544,7 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
             </div>
             <div className="scope-card-controls">
               {loopControl && waterfall?.passes && waterfall.passes.length > 1 ? (
-                <div className="loop-pills" title="Inspect thinking depth (Pass 1 → Pass 3)">
+                <div className="loop-pills" title="Output at each recurrence depth: each setting re-runs the model with recurrence stopped after that many passes, then runs the remaining layers — not intermediate probabilities from a single run">
                   {waterfall.passes.map((p) => (
                     <button
                       key={p.numPasses}
@@ -786,7 +786,7 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
                     </>
                   ) : (
                     <span className="race-placeholder">
-                      Generate side-by-side continuations at 1, 2, 3, and 4 loop passes from your current cursor.
+                      Generate side-by-side continuations from your current cursor, re-running the model at 1, 2, 3, and 4 loop passes.
                     </span>
                   )}
                 </div>

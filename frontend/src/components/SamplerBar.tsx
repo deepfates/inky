@@ -149,7 +149,7 @@ export const SamplerBar: React.FC<SamplerBarProps> = ({
 
         {loopControl && (
           <div className="sampler-field sampler-desktop-only">
-            <label title="Number of loop passes through middle layers (default = 3)">Passes</label>
+            <label title="Loop passes through the middle layers before the remaining layers run (default = 3). Each setting re-runs the model at that recurrence depth.">Passes</label>
             <div className="loop-pills">
               {[1, 2, 3, 4].map((p) => (
                 <button

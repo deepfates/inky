@@ -320,7 +320,7 @@ export const TokenHeatmapText: React.FC<TokenHeatmapTextProps> = ({
 
             {selectedToken.top1Changed && selectedToken.p1Top1 && selectedToken.p3Top1 && (
               <div className="surgery-loop-flip">
-                Pass 1 preferred <code>{formatTokenVisible(selectedToken.p1Top1)}</code> · Pass 3 switched to{" "}
+                Top choice in a 1-pass run: <code>{formatTokenVisible(selectedToken.p1Top1)}</code> · Top choice in a 3-pass run:{" "}
                 <code>{formatTokenVisible(selectedToken.p3Top1)}</code>
               </div>
             )}

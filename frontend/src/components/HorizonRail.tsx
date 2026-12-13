@@ -66,7 +66,7 @@ export const HorizonRail: React.FC<HorizonRailProps> = ({
               Uncertainty {horizon.entropy.toFixed(1)} bits
             </span>
             {horizon.klBits !== null && (
-              <span title="How much looping shifted the next-word odds vs. 1 pass">
+              <span title="How much the next-word odds differ from a separate 1-pass run">
                 · Loop shift {horizon.klBits.toFixed(1)}b
               </span>
             )}
@@ -129,7 +129,7 @@ export const HorizonRail: React.FC<HorizonRailProps> = ({
                         className={`horizon-delta ${
                           deltaPct > 0 ? "up" : "down"
                         }`}
-                        title="Probability change compared to 1 loop pass"
+                        title="Probability difference vs. a separate 1-pass run"
                       >
                         {deltaPct > 0 ? "↑" : "↓"}
                         {Math.abs(deltaPct).toFixed(0)}%

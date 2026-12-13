@@ -1456,7 +1456,7 @@ export default function App() {
       { id: "lens-clean", label: "Highlight: Off", hint: "Plain text without color overlays", action: () => setLens("clean") },
       { id: "lens-surprise", label: "Highlight: Word Odds", hint: "Highlight uncertain words and show uncertainty bar", action: () => setLens("surprise") },
       ...(canLoopControl
-        ? [{ id: "lens-loop", label: "Highlight: Loop Impact", hint: "Highlight words changed by 3× looping", action: () => setLens("loop") }]
+        ? [{ id: "lens-loop", label: "Highlight: Loop Impact", hint: "Highlight words whose odds differ between 1-pass and 3-pass runs", action: () => setLens("loop") }]
         : []),
       ...THEMES.map((t) => ({
         id: `theme-${t.id}`,
@@ -1581,7 +1581,7 @@ export default function App() {
             className="lens-group"
             title={
               canLoopControl
-                ? `Highlight uncertain words or words changed by looping (hold ${ALT_KEY} to peek)`
+                ? `Highlight uncertain words or words whose odds differ between 1-pass and 3-pass runs (hold ${ALT_KEY} to peek)`
                 : `Highlight uncertain words (hold ${ALT_KEY} to peek)`
             }
           >

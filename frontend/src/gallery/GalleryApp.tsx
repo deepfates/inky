@@ -328,7 +328,7 @@ export default function GalleryApp() {
             />
           </div>
           <div className="gallery-token-box">
-            <div className="gallery-sub-label">Loops Highlight (Pass 1 → Pass 3 shifts)</div>
+            <div className="gallery-sub-label">Loops Highlight (1-pass vs. 3-pass differences)</div>
             <TokenHeatmapText
               node={activeNode}
               lens="loop"

@@ -485,7 +485,7 @@ export const LoomColumn: React.FC<LoomColumnProps> = ({
           onMouseLeave={() => setSparkHoverIdx(null)}
           title={
             useLoopSpark
-              ? "Words changed by 3× looping — hover to locate, click to see alternatives"
+              ? "Words whose odds differ between 1-pass and 3-pass runs — hover to locate, click to see alternatives"
               : "Chosen-word surprise (−log₂ odds) — taller bars mean lower-probability picks; click to see alternatives"
           }
         >
