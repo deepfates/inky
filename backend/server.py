@@ -279,13 +279,12 @@ async def api_probe(req: ProbeRequest, request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/horizon")
-async def api_horizon(req: HorizonRequest) -> dict[str, Any]:
+async def api_horizon(req: HorizonRequest, request: Request) -> dict[str, Any]:
     if engine.status != "ready":
         raise HTTPException(status_code=503, detail="Model is not loaded yet.")
     try:
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            gpu_executor,
+        return await _run_cancellable_gpu(
+            request,
             engine.compute_horizon,
             req.prompt,
             req.k,
@@ -294,6 +293,8 @@ async def api_horizon(req: HorizonRequest) -> dict[str, Any]:
             req.includeLoopDelta,
             req.prependBos,
         )
+    except InterruptedError:
+        raise HTTPException(status_code=499, detail="Request cancelled")
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

@@ -136,6 +136,8 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
   const horizonAbortRef = useRef<AbortController | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const saveInFlightRef = useRef(false);
+  const pendingSaveTreeRef = useRef<LoomTree | null>(null);
   const undoStackRef = useRef<{ tree: LoomTree; label: string }[]>([]);
   const redoStackRef = useRef<{ tree: LoomTree; label: string }[]>([]);
   const treeRef = useRef<LoomTree | null>(null);
@@ -276,18 +278,56 @@ export default function App() {
     })();
   }, [showToast]);
 
-  const scheduleSave = useCallback((updated: LoomTree) => {
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(async () => {
-      try {
-        await saveTree(updated);
+  // Serialized save queue: guarantees at most one PUT in flight at a time so
+  // rapid edits on large looms can never overwrite newer state out-of-order.
+  const drainSaveQueue = useCallback(async () => {
+    if (saveInFlightRef.current) return;
+    saveInFlightRef.current = true;
+    try {
+      while (pendingSaveTreeRef.current) {
+        const snapshot = pendingSaveTreeRef.current;
+        pendingSaveTreeRef.current = null;
+        await saveTree(snapshot);
         const res = await listTrees();
         setTrees(res.trees);
-      } catch {
-        // retry on next mutation
       }
-    }, 420);
+    } catch {
+      // retry on next mutation
+    } finally {
+      saveInFlightRef.current = false;
+    }
   }, []);
+
+  const flushPendingSave = useCallback(async () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    await drainSaveQueue();
+  }, [drainSaveQueue]);
+
+  const scheduleSave = useCallback(
+    (updated: LoomTree) => {
+      pendingSaveTreeRef.current = updated;
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        void drainSaveQueue();
+      }, 420);
+    },
+    [drainSaveQueue]
+  );
+
+  // Flush any pending debounced save if user switches tabs or locks phone screen
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden" && pendingSaveTreeRef.current) {
+        void flushPendingSave();
+      }
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => document.removeEventListener("visibilitychange", onHide);
+  }, [flushPendingSave]);
 
   const mutateTree = useCallback(
     (updater: (prev: LoomTree) => LoomTree, undoLabel?: string) => {
@@ -411,28 +451,38 @@ export default function App() {
         k: 4,
         rolloutTokens: 9,
         numPasses: sampler.numPasses,
-        includeLoopDelta: canLoopControl,
+        // Avoid doubling GPU prefill time & KV RAM on 10k-token looms just for a loop-delta arrow
+        includeLoopDelta: canLoopControl && prompt.length < 10000,
         prependBos: sampler.prependBos,
         signal: ctrl.signal,
       });
-      setHorizon(res);
+      if (horizonAbortRef.current === ctrl) {
+        setHorizon(res);
+      }
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
         // silent unless explicit
       }
     } finally {
-      setHorizonLoading(false);
+      if (horizonAbortRef.current === ctrl) {
+        setHorizonLoading(false);
+      }
     }
   }, [canLoopControl, isGenerating, sampler.numPasses, sampler.prependBos, status?.status]);
 
   useEffect(() => {
     if (mode !== "loom" || !showHorizon || status?.status !== "ready" || isGenerating || !tree) {
+      horizonAbortRef.current?.abort();
+      setHorizonLoading(false);
       return;
     }
     const timer = window.setTimeout(() => {
       refreshHorizon();
     }, 240);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      horizonAbortRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tree?.activeNodeId, activePromptText, mode, showHorizon, sampler.numPasses, status?.status, isGenerating]);
 
@@ -583,7 +633,7 @@ export default function App() {
             },
             onStep: (_step, items) => {
               setTree((cur) => {
-                if (!cur) return cur;
+                if (!cur || cur.id !== baseTree.id) return cur;
                 const nodesCopy = { ...cur.nodes };
                 for (const item of items) {
                   const targetId = newIds[item.branchIndex];
@@ -645,7 +695,7 @@ export default function App() {
         setStreamingNodeIds(new Set());
         abortRef.current = null;
         setTree((cur) => {
-          if (!cur) return cur;
+          if (!cur || cur.id !== baseTree.id) return cur;
           const nodesCopy = { ...cur.nodes };
           const emptyIds = new Set<string>();
           for (const nid of newIds) {
@@ -1023,6 +1073,11 @@ export default function App() {
   // Inline New Loom creation (zero browser window.prompt!)
   const handleCreateNamedTree = async (titleInput?: string) => {
     window.getSelection()?.removeAllRanges();
+    abortRef.current?.abort();
+    horizonAbortRef.current?.abort();
+    await flushPendingSave();
+    undoStackRef.current = [];
+    redoStackRef.current = [];
     const clean = (titleInput ?? newLoomTitle).trim() || `Loom ${trees.length + 1}`;
     const created = await createTree(clean, "");
     setTree(created);
@@ -1036,6 +1091,11 @@ export default function App() {
 
   const handleOpenTree = async (treeId: string) => {
     window.getSelection()?.removeAllRanges();
+    abortRef.current?.abort();
+    horizonAbortRef.current?.abort();
+    await flushPendingSave();
+    undoStackRef.current = [];
+    redoStackRef.current = [];
     setTree(await getTree(treeId));
     setHoistRootId(null);
     setLastGenStats(null);
@@ -1044,6 +1104,15 @@ export default function App() {
 
   const handleDeleteTree = async (treeId: string) => {
     window.getSelection()?.removeAllRanges();
+    if (pendingSaveTreeRef.current?.id === treeId) {
+      pendingSaveTreeRef.current = null;
+    }
+    if (tree?.id === treeId) {
+      abortRef.current?.abort();
+      horizonAbortRef.current?.abort();
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+    }
     await deleteTree(treeId);
     const res = await listTrees();
     setTrees(res.trees);

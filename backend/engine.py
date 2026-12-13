@@ -991,6 +991,7 @@ class InklingLoomEngine:
         num_passes: int = 3,
         include_loop_delta: bool = True,
         prepend_bos: bool = True,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Fast Multi-PV lookahead: take top-K next tokens and greedily roll each out in one GPU batch."""
         if self.status != "ready":
@@ -1001,20 +1002,26 @@ class InklingLoomEngine:
         num_passes = max(1, min(6, int(num_passes)))
 
         with self._gpu_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Request cancelled")
             prev_passes = self._set_num_passes(num_passes)
             t0 = time.perf_counter()
             try:
                 prompt_ids = self.encode_prompt(prompt_text, prepend_bos=prepend_bos)
                 lp_main, parent_cache, cached_len, _ = self._eval_last_token_logits(
-                    prompt_ids, num_passes
+                    prompt_ids, num_passes, cancel_event=cancel_event
                 )
 
                 # Optional Pass-1 comparison for loop delta & KL divergence
                 lp_p1 = None
                 kl_bits = None
                 if include_loop_delta and num_passes != 1:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("Request cancelled")
                     self._set_num_passes(1)
-                    lp_p1, _, _, _ = self._eval_last_token_logits(prompt_ids, 1)
+                    lp_p1, _, _, _ = self._eval_last_token_logits(
+                        prompt_ids, 1, cancel_event=cancel_event
+                    )
                     probs_main = mx.exp(lp_main)
                     kl_nats = mx.sum(
                         mx.where(probs_main > 1e-12, probs_main * (lp_main - lp_p1), 0.0)
@@ -1041,6 +1048,8 @@ class InklingLoomEngine:
                     done_flags = [eos_id is not None and cid == eos_id for cid in cur_ids]
 
                     for _ in range(rollout_tokens - 1):
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise InterruptedError("Request cancelled")
                         if all(done_flags):
                             break
                         if batched is not None and len(candidates) > 1:
