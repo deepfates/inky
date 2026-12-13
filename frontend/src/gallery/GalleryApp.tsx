@@ -309,6 +309,7 @@ export default function GalleryApp() {
             onSamplerChange={setSampler}
             onAdoptTextBranch={noop}
             onForkFromTokenId={noop}
+            onForkFromConePath={noop}
           />
         </div>
       );
@@ -551,6 +552,7 @@ export default function GalleryApp() {
               onSamplerChange={setSampler}
               onAdoptTextBranch={noop}
               onForkFromTokenId={noop}
+            onForkFromConePath={noop}
             />
           ) : (
             <div className="loom-stage">

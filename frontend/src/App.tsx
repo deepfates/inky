@@ -833,6 +833,63 @@ export default function App() {
     [isGenerating, runGeneration]
   );
 
+  // A cone chip stands for a whole token path (ancestors plus any folded
+  // chain), and its displayed probability was computed with that context.
+  // Adopt the path as a node first, then generate from it, so branching
+  // from a nested chip keeps the intervening tokens instead of forcing
+  // just the clicked token onto the active node.
+  const handleForkFromConePath = useCallback(
+    (path: TokenSpan[]) => {
+      const curTree = treeRef.current;
+      if (!curTree || isGenerating || path.length === 0) return;
+      synthAudio.playForkSnap();
+      setMode("loom");
+      if (path.length === 1) {
+        runGeneration(curTree, curTree.activeNodeId, {
+          overrideN: 1,
+          forcedFirstToken: {
+            id: path[0].tokenId,
+            text: path[0].text,
+            logprob: path[0].logprob,
+            prob: path[0].prob,
+          },
+          focusFirstBranch: true,
+        });
+        return;
+      }
+      const parent = curTree.nodes[curTree.activeNodeId];
+      if (!parent) return;
+      const pathId = makeNodeId();
+      const pathNode: LoomNode = {
+        id: pathId,
+        parentId: parent.id,
+        children: [],
+        text: path.map((t) => t.text).join(""),
+        tokens: path,
+        source: "fork",
+        createdAt: Date.now() / 1000,
+        meta: { modelId: status?.modelId || undefined },
+      };
+      runGeneration(
+        {
+          ...curTree,
+          nodes: {
+            ...curTree.nodes,
+            [pathId]: pathNode,
+            [parent.id]: {
+              ...parent,
+              collapsed: false,
+              children: [...parent.children, pathId],
+            },
+          },
+        },
+        pathId,
+        { overrideN: 1, focusFirstBranch: true }
+      );
+    },
+    [isGenerating, runGeneration, status?.modelId]
+  );
+
   const handleUpdateNodeText = useCallback(
     (nodeId: string, newText: string, asFork: boolean) => {
       mutateTree((prev) => {
@@ -1882,6 +1939,7 @@ export default function App() {
             onSamplerChange={setSampler}
             onAdoptTextBranch={handleAdoptScopeBranch}
             onForkFromTokenId={handleForkFromScopeToken}
+            onForkFromConePath={handleForkFromConePath}
           />
         )}
       </main>
