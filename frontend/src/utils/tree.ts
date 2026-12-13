@@ -1,3 +1,4 @@
+import { flextree } from "d3-flextree";
 import type { LensMode, LoomNode, LoomTree } from "../types";
 
 export function makeNodeId(): string {
@@ -307,51 +308,74 @@ export function computeVerticalMapLayout(
 
   const layoutNodes: VerticalBarNode[] = [];
   const layoutMap = new Map<string, VerticalBarNode>();
-  let nextLeafCol = 0;
 
-  function place(nodeId: string, depth: number, yTop: number): number {
+  interface FlexDatum {
+    id: string;
+    node: LoomNode;
+    h: number;
+    tokenCount: number;
+    folded: boolean;
+    hiddenChildrenCount: number;
+    children: FlexDatum[];
+  }
+
+  const seenIds = new Set<string>();
+  function buildFlexDatum(nodeId: string): FlexDatum | null {
+    if (seenIds.has(nodeId)) return null;
     const node = tree.nodes[nodeId];
-    if (!node) return nextLeafCol;
-
+    if (!node) return null;
+    seenIds.add(nodeId);
     const { h, tokenCount, folded } = barGeometryFor(node);
     const visibleChildren = node.collapsed
       ? []
       : node.children.filter((cid) => Boolean(tree.nodes[cid]));
-
-    let xCenter: number;
-    if (visibleChildren.length === 0) {
-      xCenter = nextLeafCol * (BAR_W + COL_GAP) + BAR_W / 2;
-      nextLeafCol += 1;
-    } else {
-      const childXs = visibleChildren.map((cid) =>
-        place(cid, depth + 1, yTop + h + ROW_GAP)
-      );
-      xCenter = (childXs[0] + childXs[childXs.length - 1]) / 2;
+    const children: FlexDatum[] = [];
+    for (const cid of visibleChildren) {
+      const childDatum = buildFlexDatum(cid);
+      if (childDatum) children.push(childDatum);
     }
-
     const hiddenChildrenCount = node.collapsed
       ? collectSubtreeIds(tree, nodeId).length - 1
       : 0;
-
-    const vnode: VerticalBarNode = {
-      id: nodeId,
-      x: xCenter - BAR_W / 2,
-      y: yTop,
-      w: BAR_W,
-      h,
-      depth,
-      node,
-      hiddenChildrenCount,
-      tokenCount,
-      folded,
-      ticks: computeTicks(node, h),
-    };
-    layoutNodes.push(vnode);
-    layoutMap.set(nodeId, vnode);
-    return xCenter;
+    return { id: nodeId, node, h, tokenCount, folded, hiddenChildrenCount, children };
   }
 
-  place(rootId, 0, 16);
+  // Battle-tested Van der Ploeg (2014) linear-time variable-height tidy tree via d3-flextree:
+  // packs dead-end sprouts cleanly under empty skyline space instead of reserving permanent leaf columns.
+  const rootDatum = buildFlexDatum(rootId);
+  if (rootDatum) {
+    const ft = flextree<FlexDatum>({
+      nodeSize: (n) => [BAR_W + COL_GAP, n.data.h + ROW_GAP],
+      spacing: 0,
+    });
+    const ftRoot = ft.hierarchy(rootDatum, (d) => d.children);
+    ft(ftRoot);
+
+    let minRawX = Infinity;
+    ftRoot.each((fn) => {
+      minRawX = Math.min(minRawX, fn.x - BAR_W / 2);
+    });
+    const xShift = Number.isFinite(minRawX) ? 24 - minRawX : 24;
+
+    ftRoot.each((fn) => {
+      const d = fn.data;
+      const vnode: VerticalBarNode = {
+        id: d.id,
+        x: fn.x - BAR_W / 2 + xShift,
+        y: fn.y + 16,
+        w: BAR_W,
+        h: d.h,
+        depth: fn.depth,
+        node: d.node,
+        hiddenChildrenCount: d.hiddenChildrenCount,
+        tokenCount: d.tokenCount,
+        folded: d.folded,
+        ticks: computeTicks(d.node, d.h),
+      };
+      layoutNodes.push(vnode);
+      layoutMap.set(d.id, vnode);
+    });
+  }
 
   const edges: VerticalBarEdge[] = [];
   let maxX = 0;
