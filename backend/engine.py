@@ -76,9 +76,11 @@ class PrefixCacheStore:
         self.max_entries = max_entries
         self.max_bytes = max_bytes
         self._store: OrderedDict[tuple[int, tuple[int, ...]], list[Any]] = OrderedDict()
+        self._last_logprobs: dict[tuple[int, tuple[int, ...]], mx.array] = {}
 
     def clear(self) -> None:
         self._store.clear()
+        self._last_logprobs.clear()
         mx.clear_cache()
 
     def __len__(self) -> int:
@@ -126,16 +128,40 @@ class PrefixCacheStore:
             return best_len, clone_prompt_cache(self._store[best_key])
         return 0, None
 
-    def put(self, num_passes: int, token_ids: list[int], cache: list[Any]) -> None:
+    def get_exact_with_logprobs(
+        self, num_passes: int, token_ids: list[int]
+    ) -> tuple[list[Any], mx.array] | None:
+        """Return (cloned_cache, last_logprobs) if the exact prompt is already cached."""
+        if not token_ids:
+            return None
+        key = (num_passes, tuple(token_ids))
+        if key in self._store and key in self._last_logprobs:
+            self._store.move_to_end(key)
+            return clone_prompt_cache(self._store[key]), self._last_logprobs[key]
+        return None
+
+    def put(
+        self,
+        num_passes: int,
+        token_ids: list[int],
+        cache: list[Any],
+        last_logprobs: mx.array | None = None,
+    ) -> None:
         if not token_ids:
             return
         key = (num_passes, tuple(token_ids))
         self._store[key] = clone_prompt_cache(cache)
+        if last_logprobs is not None:
+            self._last_logprobs[key] = last_logprobs
+        else:
+            self._last_logprobs.pop(key, None)
         self._store.move_to_end(key)
         while len(self._store) > self.max_entries:
-            self._store.popitem(last=False)
+            evicted_key, _ = self._store.popitem(last=False)
+            self._last_logprobs.pop(evicted_key, None)
         while len(self._store) > 1 and self.total_bytes() > self.max_bytes:
-            self._store.popitem(last=False)
+            evicted_key, _ = self._store.popitem(last=False)
+            self._last_logprobs.pop(evicted_key, None)
 
 
 def _apply_repetition_penalty(
@@ -447,6 +473,15 @@ class InklingLoomEngine:
     ) -> tuple[mx.array, list[Any], int, float]:
         """Prefill prompt_ids[:-1] (without double-caching), then evaluate prompt_ids[-1] & cache full prompt."""
         t0 = time.perf_counter()
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Request cancelled")
+
+        exact = self.prefix_cache.get_exact_with_logprobs(num_passes, prompt_ids)
+        if exact is not None:
+            cache, logprobs = exact
+            prefill_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            return logprobs, cache, len(prompt_ids), prefill_ms
+
         if len(prompt_ids) > 1:
             prefix = prompt_ids[:-1]
             cache, cached_len, _ = self._prefill_to_cache(
@@ -466,7 +501,7 @@ class InklingLoomEngine:
         logits = self.model(last_tok, cache=cache)[:, -1, :].squeeze(0)
         logprobs = logits - mx.logsumexp(logits)
         mx.eval(logprobs, [c.state for c in cache])
-        self.prefix_cache.put(num_passes, prompt_ids, cache)
+        self.prefix_cache.put(num_passes, prompt_ids, cache, last_logprobs=logprobs)
         prefill_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         return logprobs, cache, cached_len, prefill_ms
 
@@ -1119,6 +1154,7 @@ class InklingLoomEngine:
         prefix_text: str,
         target_token_ids: list[int],
         prepend_bos: bool = True,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Compute exact per-token D_KL(P3 || P1) and Pass-1 vs Pass-3 probabilities for a node."""
         if self.status != "ready":
@@ -1127,29 +1163,37 @@ class InklingLoomEngine:
             return {"tokens": [], "elapsedMs": 0.0}
 
         with self._gpu_lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Request cancelled")
             prev_passes = self.default_num_passes
             t0 = time.perf_counter()
             try:
                 prefix_ids = self.encode_prompt(prefix_text, prepend_bos=prepend_bos)
-                # We need logits predicting target_token_ids[0..T-1]
-                # Position i predicts target_token_ids[i] from input [prefix_ids[-1], target_token_ids[0..T-2]]
-                eval_inputs = [prefix_ids[-1]] + [int(x) for x in target_token_ids[:-1]]
-                base_prefix = prefix_ids[:-1]
+                rest_inputs = [int(x) for x in target_token_ids[:-1]]
 
-                def run_pass_logprobs(num_p: int) -> mx.array:
+                def run_pass_logprobs(num_p: int) -> tuple[mx.array, int]:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("Request cancelled")
                     self._set_num_passes(num_p)
-                    if base_prefix:
-                        cache, _, _ = self._prefill_to_cache(base_prefix, num_p)
-                    else:
-                        cache = make_prompt_cache(self.model)
-                    x = mx.array(eval_inputs, dtype=mx.int32)[None]
-                    logits = self.model(x, cache=cache)[0]  # (T, V)
-                    lps = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+                    # Reuse (or populate) the canonical (num_p, prefix_ids) cache + last_logprobs
+                    # so freshly generated turns and siblings hit Pass 3 in <1ms without
+                    # polluting the cache with off-by-one prefix_ids[:-1] keys.
+                    first_lp, cache, cached_len, _ = self._eval_last_token_logits(
+                        prefix_ids, num_p, cancel_event=cancel_event
+                    )
+                    if not rest_inputs:
+                        return first_lp[None], cached_len
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("Request cancelled")
+                    x = mx.array(rest_inputs, dtype=mx.int32)[None]
+                    logits = self.model(x, cache=cache)[0]  # (T-1, V)
+                    rest_lps = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+                    lps = mx.concatenate([first_lp[None], rest_lps], axis=0)
                     mx.eval(lps)
-                    return lps
+                    return lps, cached_len
 
-                lps_1 = run_pass_logprobs(1)
-                lps_3 = run_pass_logprobs(3)
+                lps_1, cached_p1 = run_pass_logprobs(1)
+                lps_3, cached_p3 = run_pass_logprobs(3)
 
                 p3 = mx.exp(lps_3)
                 kl_nats = mx.sum(mx.where(p3 > 1e-12, p3 * (lps_3 - lps_1), 0.0), axis=-1)
@@ -1179,6 +1223,8 @@ class InklingLoomEngine:
 
                 return {
                     "elapsedMs": round((time.perf_counter() - t0) * 1000.0, 1),
+                    "cachedTokensP1": cached_p1,
+                    "cachedTokensP3": cached_p3,
                     "tokens": out,
                 }
             finally:

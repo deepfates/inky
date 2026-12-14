@@ -97,8 +97,9 @@ function buildStressTree(nodeTarget = 60) {
     tok(14, " every", 0.52, 2.3, { klBits: 0.2, p1Prob: 0.49, top1Changed: false }),
     tok(15, " bell", 0.19, 4.4, { klBits: 1.45, p1Prob: 0.07, top1Changed: true, p1Top1: " sound", p3Top1: " bell" }),
     tok(16, " along", 0.69, 1.5, { klBits: 0.12, p1Prob: 0.65, top1Changed: false }),
-    tok(17, " the", 0.91, 0.4, { klBits: 0.02, p1Prob: 0.9, top1Changed: false }),
-    tok(18, " breakwater.", 0.24, 3.9, { klBits: 0.85, p1Prob: 0.15, top1Changed: false }),
+    tok(17, " the", 0.91, 0.4, { klBits: 0.02, p1Prob: 0.9, probDelta: 0.01, top1Changed: false }),
+    tok(18, " break", 0.24, 3.9, { klBits: 2.1, p1Prob: 0.03, probDelta: 0.21, top1Changed: true, p1Top1: " sea", p3Top1: " wall" }),
+    tok(19, "water.", 0.99, 0.05, { klBits: 0.02, p1Prob: 0.98, probDelta: 0.01, top1Changed: false }),
   ];
 
   const nodes = {
@@ -685,6 +686,36 @@ async function main() {
       popBox ? `rect=(${Math.round(popBox.x)},${Math.round(popBox.y)},${Math.round(popBox.width)}x${Math.round(popBox.height)})` : "missing"
     );
     await deskPage.keyboard.press("Escape");
+
+    // --- Journey 3b: Loops Lens Multi-Subword Click Routing & Honest Pass 1->3 Readout ---
+    await deskPage.locator("button", { hasText: /^Loops$/ }).first().click();
+    await deskPage.waitForTimeout(120);
+    const nestedTokSpans = await deskPage.locator(".spine-turn.is-active .tok-span .tok-span").count();
+    const passengerSubword = deskPage.locator(".spine-turn.is-active .tok-span", { hasText: /^water\.$/ }).first();
+    await passengerSubword.click();
+    await deskPage.waitForSelector(".token-surgery-popover");
+    const loopPopCheck = await deskPage.evaluate(() => {
+      const p = document.querySelector(".token-surgery-popover");
+      const selTok = p?.querySelector(".surgery-selected-tok")?.textContent?.trim() || "";
+      const flipText = p?.querySelector(".surgery-loop-flip")?.textContent?.trim() || "";
+      const pieces = Array.from(p?.querySelectorAll(".surgery-subword-pill") || []).map((el) => el.textContent?.trim());
+      return { selTok, flipText, pieces };
+    });
+    const routesToDrivingSubword =
+      nestedTokSpans === 0 &&
+      loopPopCheck.selTok === "␣break" &&
+      loopPopCheck.flipText.includes("Pass 1 → 3 on") &&
+      loopPopCheck.flipText.includes("sampled ␣break") &&
+      loopPopCheck.pieces.length === 2;
+    record(
+      "J3-Fork",
+      "loops-subword-click-routing-and-readout",
+      routesToDrivingSubword,
+      `nested=${nestedTokSpans}, sel=${loopPopCheck.selTok}, pieces=${loopPopCheck.pieces.length}, flip=${JSON.stringify(loopPopCheck.flipText)}`
+    );
+    await deskPage.keyboard.press("Escape");
+    await deskPage.locator("button", { hasText: /^Off$/ }).first().click();
+    await deskPage.waitForTimeout(80);
 
     // --- Journey 6: Lookahead Hover 0px Layout Shift ---
     await deskPage.keyboard.press("]");

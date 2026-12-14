@@ -307,6 +307,85 @@ class TestMlxInvariants(unittest.TestCase):
         self.assertEqual(len(store), 1)
         self.assertEqual(store.total_bytes(), 2500)
 
+    def test_compute_loop_diff_reuses_canonical_prefix_cache_and_cancels(self):
+        """compute_loop_diff must reuse exact (num_passes, prefix_ids) caches, match
+        per-position logits exactly, never cache prefix_ids[:-1], and honor cancel_event."""
+        e = eng_mod.InklingLoomEngine()
+        e.status = "ready"
+        e.bos_token_id = 1
+        e.has_loop_control = True
+
+        class FakeTokenizer:
+            def encode(self, _text, add_special_tokens=False):
+                return [10, 11, 12]
+
+            def decode(self, ids, skip_special_tokens=False):
+                return f"tok{ids[0]}"
+
+        class FakeArgs:
+            loop_config = {"num_passes": 3}
+
+        class FakeModel:
+            args = FakeArgs()
+            prefill_calls: list[tuple[int, list[int]]] = []
+
+            def __call__(self, x, cache=None):
+                num_p = int(self.args.loop_config["num_passes"])
+                ids = x[0].tolist()
+                self.prefill_calls.append((num_p, list(ids)))
+                c = cache[0]
+                rows = []
+                for tid in ids:
+                    c.tokens.append(int(tid))
+                    pos = len(c.tokens)
+                    row = [-5.0] * 16
+                    # Pass 1 favors token (pos + 2) % 16; Pass 3 favors (pos + 5) % 16
+                    fav = (pos + (2 if num_p == 1 else 5)) % 16
+                    row[fav] = 5.0
+                    rows.append(row)
+                return mx.array([rows], dtype=mx.float32)
+
+        e.model = FakeModel()
+        e.tokenizer = FakeTokenizer()
+
+        with (
+            mock.patch.object(eng_mod, "make_prompt_cache", side_effect=lambda _m: [_FakeSingleCache([])]),
+            mock.patch.object(eng_mod.mx, "eval", return_value=None),
+            mock.patch.object(eng_mod.mx, "clear_cache", return_value=None),
+        ):
+            # Cancel event already set -> immediate InterruptedError with zero model calls
+            cancelled = threading.Event()
+            cancelled.set()
+            with self.assertRaises(InterruptedError):
+                e.compute_loop_diff("hello", [4, 5, 6], cancel_event=cancelled)
+            self.assertEqual(e.model.prefill_calls, [])
+
+            # Warm canonical Pass-3 cache (simulating post-generation state)
+            prefix_ids = e.encode_prompt("hello", prepend_bos=True)  # [1, 10, 11, 12]
+            e._set_num_passes(3)
+            e._eval_last_token_logits(prefix_ids, 3)
+            e.model.prefill_calls.clear()
+
+            target_ids = [7, 8, 9]
+            res = e.compute_loop_diff("hello", target_ids, prepend_bos=True)
+
+            # Pass 3 must hit exact prefix_ids cache (4/4 cached) and ONLY run rest_inputs=[7, 8]
+            self.assertEqual(res["cachedTokensP3"], len(prefix_ids))
+            p3_calls = [ids for (np, ids) in e.model.prefill_calls if np == 3]
+            self.assertEqual(p3_calls, [[7, 8]])
+
+            # Cache must ONLY hold canonical prefix_ids (length 4), NEVER prefix_ids[:-1] (length 3)
+            cached_keys = set(e.prefix_cache._store.keys())
+            self.assertEqual(cached_keys, {(1, tuple(prefix_ids)), (3, tuple(prefix_ids))})
+
+            # Verify exact per-position top-1 predictions (positions 4, 5, 6)
+            self.assertEqual(len(res["tokens"]), 3)
+            for i, tok_out in enumerate(res["tokens"]):
+                pos = len(prefix_ids) + i
+                self.assertEqual(tok_out["p1Top1"], f"tok{(pos + 2) % 16}")
+                self.assertEqual(tok_out["p3Top1"], f"tok{(pos + 5) % 16}")
+                self.assertTrue(tok_out["top1Changed"])
+
 
 if __name__ == "__main__":
     unittest.main()

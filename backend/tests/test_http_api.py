@@ -121,7 +121,13 @@ class _FakeEngine:
             "batchedDecode": True,
         }
 
-    def compute_loop_diff(self, prefix: str, token_ids: list[int], prepend_bos: bool = True):
+    def compute_loop_diff(
+        self,
+        prefix: str,
+        token_ids: list[int],
+        prepend_bos: bool = True,
+        cancel_event: Any = None,
+    ):
         return {
             "elapsedMs": 1.0,
             "tokens": [

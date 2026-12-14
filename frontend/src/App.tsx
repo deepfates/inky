@@ -136,6 +136,7 @@ export default function App() {
 
   const abortRef = useRef<AbortController | null>(null);
   const horizonAbortRef = useRef<AbortController | null>(null);
+  const loopDiffAbortRef = useRef<AbortController | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const saveInFlightRef = useRef(false);
   const pendingSaveTreeRef = useRef<LoomTree | null>(null);
@@ -519,13 +520,18 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tree?.activeNodeId, activePromptText, mode, showHorizon, sampler.numPasses, status?.status, isGenerating]);
 
-  // Compute real Pass 1 -> Pass 3 Loop-Diff on any node
+  // Compute real Pass 1 -> Pass 3 Loop-Diff on any node (cancellable on navigation / Branch)
   const handleAnalyzeLoopDiff = useCallback(
     async (nodeId: string) => {
       const cur = treeRef.current;
-      if (!cur || !canLoopControl || status?.status !== "ready" || loopDiffLoading) return;
+      if (!cur || !canLoopControl || status?.status !== "ready") return;
       const node = cur.nodes[nodeId];
       if (!node || !node.parentId || node.tokens.length === 0) return;
+
+      loopDiffAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      loopDiffAbortRef.current = ctrl;
+      const targetTreeId = cur.id;
       setLoopDiffLoading(true);
       try {
         const prefix = getLineageText(cur, node.parentId);
@@ -534,8 +540,11 @@ export default function App() {
           prefix,
           tokenIds,
           prependBos: sampler.prependBos,
+          signal: ctrl.signal,
         });
+        if (loopDiffAbortRef.current !== ctrl) return;
         mutateTree((prev) => {
+          if (prev.id !== targetTreeId) return prev;
           const target = prev.nodes[nodeId];
           if (!target) return prev;
           const updatedTokens = target.tokens.map((tok, i) => {
@@ -564,21 +573,39 @@ export default function App() {
           };
         });
       } catch (err) {
-        showToast(`Loop-Think analysis failed: ${(err as Error).message}`);
+        if ((err as Error).name !== "AbortError") {
+          showToast(`Loop-Think analysis failed: ${(err as Error).message}`);
+        }
       } finally {
-        setLoopDiffLoading(false);
+        if (loopDiffAbortRef.current === ctrl) {
+          setLoopDiffLoading(false);
+        }
       }
     },
-    [loopDiffLoading, mutateTree, sampler.prependBos, showToast, status?.status]
+    [canLoopControl, mutateTree, sampler.prependBos, showToast, status?.status]
   );
 
   useEffect(() => {
-    if (effectiveLens !== "loop" || !tree || status?.status !== "ready" || isGenerating) return;
-    const node = tree.nodes[tree.activeNodeId];
-    if (node && node.parentId && node.tokens.length > 0 && !node.meta?.loopDiffComputed) {
-      handleAnalyzeLoopDiff(node.id);
+    if (effectiveLens !== "loop" || !tree || status?.status !== "ready" || isGenerating) {
+      loopDiffAbortRef.current?.abort();
+      setLoopDiffLoading(false);
+      return;
     }
-  }, [effectiveLens, tree?.activeNodeId, status?.status, isGenerating, handleAnalyzeLoopDiff]);
+    const node = tree.nodes[tree.activeNodeId];
+    if (!node || !node.parentId || node.tokens.length === 0 || node.meta?.loopDiffComputed) {
+      loopDiffAbortRef.current?.abort();
+      setLoopDiffLoading(false);
+      return;
+    }
+    // Debounce slightly so rapid ↑/↓/←/→ navigation doesn't churn prefills on skipped turns
+    const timer = window.setTimeout(() => {
+      handleAnalyzeLoopDiff(node.id);
+    }, 220);
+    return () => {
+      window.clearTimeout(timer);
+      loopDiffAbortRef.current?.abort();
+    };
+  }, [effectiveLens, tree?.id, tree?.activeNodeId, status?.status, isGenerating, handleAnalyzeLoopDiff]);
 
   const runGeneration = useCallback(
     async (
@@ -597,6 +624,7 @@ export default function App() {
       }
 
       horizonAbortRef.current?.abort();
+      loopDiffAbortRef.current?.abort();
       setHorizon(null);
       setHoveredHorizon(null);
       const branchCount = options?.overrideN ?? sampler.n;
@@ -1108,6 +1136,7 @@ export default function App() {
     window.getSelection()?.removeAllRanges();
     abortRef.current?.abort();
     horizonAbortRef.current?.abort();
+    loopDiffAbortRef.current?.abort();
     await flushPendingSave();
     undoStackRef.current = [];
     redoStackRef.current = [];
@@ -1127,6 +1156,7 @@ export default function App() {
     window.getSelection()?.removeAllRanges();
     abortRef.current?.abort();
     horizonAbortRef.current?.abort();
+    loopDiffAbortRef.current?.abort();
     await flushPendingSave();
     undoStackRef.current = [];
     redoStackRef.current = [];
@@ -1146,6 +1176,7 @@ export default function App() {
     if (tree?.id === treeId) {
       abortRef.current?.abort();
       horizonAbortRef.current?.abort();
+      loopDiffAbortRef.current?.abort();
       undoStackRef.current = [];
       redoStackRef.current = [];
     }

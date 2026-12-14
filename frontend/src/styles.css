@@ -2448,7 +2448,7 @@ button {
 .token-surgery-popover {
   position: fixed;
   z-index: 100;
-  width: 310px;
+  width: 320px;
   background: var(--bg-popover);
   border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
   border-radius: 10px;
@@ -2461,36 +2461,146 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 4px;
+  gap: 8px;
+  margin-bottom: 5px;
 }
 
 .surgery-title {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
   font-size: 12px;
   font-weight: 600;
   color: var(--accent);
+}
+
+.surgery-selected-tok {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface-tint);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  max-width: 115px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.surgery-selected-prob {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .surgery-entropy {
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.surgery-subwords {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.surgery-subwords-label {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.surgery-subword-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-tint);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.surgery-subword-pill code {
+  font-family: var(--font-mono);
+}
+
+.surgery-subword-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.subword-kl-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--sig-loop);
 }
 
 .surgery-loop-flip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   font-size: 11px;
+  line-height: 1.38;
   color: var(--sig-loop);
   background: var(--sig-loop-soft);
   border-radius: 5px;
-  padding: 4px 7px;
+  padding: 5px 7px;
   margin-bottom: 6px;
+}
+
+.surgery-loop-line.is-top1 {
+  color: var(--text-muted);
+}
+
+.surgery-loop-note {
+  color: var(--text-muted);
+}
+
+.loop-delta-pos {
+  color: var(--sig-high);
+  font-family: var(--font-mono);
+}
+
+.loop-delta-neg {
+  color: var(--sig-low);
+  font-family: var(--font-mono);
 }
 
 .surgery-loop-flip code {
   font-family: var(--font-mono);
   color: var(--text);
+}
+
+.surgery-chosen-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--surface-tint);
+  border-radius: 5px;
+  padding: 4px 7px;
+  margin-bottom: 6px;
+}
+
+.surgery-chosen-note code {
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+
+.tok-ws.tok-selected,
+.tok-ws.tok-spark-hit {
+  background: var(--accent-soft);
+  border-bottom: 2px solid var(--accent);
+  border-radius: 2px;
 }
 
 .surgery-subtitle {

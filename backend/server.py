@@ -307,7 +307,7 @@ async def api_horizon(req: HorizonRequest, request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/loop-diff")
-async def api_loop_diff(req: LoopDiffRequest) -> dict[str, Any]:
+async def api_loop_diff(req: LoopDiffRequest, request: Request) -> dict[str, Any]:
     if engine.status != "ready":
         raise HTTPException(status_code=503, detail="Model is not loaded yet.")
     if not getattr(engine.capabilities, "loopControl", False):
@@ -316,14 +316,15 @@ async def api_loop_diff(req: LoopDiffRequest) -> dict[str, Any]:
             detail="Current backend does not support per-pass loop inspection.",
         )
     try:
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            gpu_executor,
+        return await _run_cancellable_gpu(
+            request,
             engine.compute_loop_diff,
             req.prefix,
             req.tokenIds,
             req.prependBos,
         )
+    except InterruptedError:
+        raise HTTPException(status_code=499, detail="Request cancelled")
     except NotImplementedError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:

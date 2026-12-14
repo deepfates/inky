@@ -157,6 +157,7 @@ export async function fetchLoopDiff(params: {
   prefix: string;
   tokenIds: number[];
   prependBos?: boolean;
+  signal?: AbortSignal;
 }): Promise<LoopDiffResponse> {
   const res = await fetch(`${BASE}/api/loop-diff`, {
     method: "POST",
@@ -166,6 +167,7 @@ export async function fetchLoopDiff(params: {
       tokenIds: params.tokenIds,
       prependBos: params.prependBos ?? true,
     }),
+    signal: params.signal,
   });
   if (!res.ok) {
     const text = await res.text();
