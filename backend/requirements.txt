@@ -6,6 +6,9 @@ pydantic>=2.9.0
 # Apple Silicon local MLX engine (optional on Windows/Linux — use INKY_API_BASE with llama-server or vLLM)
 huggingface-hub>=0.26.0 ; sys_platform == "darwin" and platform_machine == "arm64"
 mlx>=0.24.0 ; sys_platform == "darwin" and platform_machine == "arm64"
-# Native Metal support for thinkingmachines/Inkling-2-Mini-Base (inkling2_loop)
-mlx-lm @ git+https://github.com/ml-explore/mlx-lm.git@refs/pull/2086/head ; sys_platform == "darwin" and platform_machine == "arm64"
+# Native Metal support for thinkingmachines/Inkling-2-Mini-Base (inkling2_loop).
+# Pinned to the reviewed head of ml-explore/mlx-lm#2086 instead of the moving
+# refs/pull/2086/head, so installs never silently pick up new code; bump the
+# commit deliberately after reviewing the PR.
+mlx-lm @ git+https://github.com/ml-explore/mlx-lm.git@de9a97b3080b56a8f8de5846c0562c7a84ffba85 ; sys_platform == "darwin" and platform_machine == "arm64"
 
