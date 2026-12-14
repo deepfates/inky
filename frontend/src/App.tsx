@@ -318,24 +318,39 @@ export default function App() {
             }
           }
         }
-        if (!usedPatch) {
-          await saveTree(snapshot);
+        try {
+          if (!usedPatch) {
+            await saveTree(snapshot);
+          }
+        } catch (err) {
+          // Keep the snapshot queued so the next mutation/flush retries it
+          // instead of silently dropping the edit.
+          if (!pendingSaveTreeRef.current) pendingSaveTreeRef.current = snapshot;
+          showToast(`Save failed, will retry: ${(err as Error).message}`);
+          return;
         }
         lastSavedTreeRef.current = snapshot;
-        const res = await listTrees();
-        setTrees(res.trees);
+        try {
+          const res = await listTrees();
+          setTrees(res.trees);
+        } catch {
+          // The save itself landed; the tree list refreshes on the next save.
+        }
       }
-    } catch {
-      // retry on next mutation
     } finally {
       saveInFlightRef.current = false;
     }
-  }, []);
+  }, [showToast]);
 
   const flushPendingSave = useCallback(async () => {
     if (saveTimerRef.current) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
+    }
+    // Wait out a save already in flight first: drainSaveQueue() is a no-op
+    // while one is running, and callers (open/create/delete) must not race it.
+    while (saveInFlightRef.current) {
+      await new Promise((resolve) => window.setTimeout(resolve, 20));
     }
     await drainSaveQueue();
   }, [drainSaveQueue]);
@@ -1170,6 +1185,9 @@ export default function App() {
 
   const handleDeleteTree = async (treeId: string) => {
     window.getSelection()?.removeAllRanges();
+    // Let any in-flight/pending save land before deleting, otherwise a save
+    // that finishes after the DELETE would resurrect the document.
+    await flushPendingSave();
     if (pendingSaveTreeRef.current?.id === treeId) {
       pendingSaveTreeRef.current = null;
     }
@@ -1242,6 +1260,9 @@ export default function App() {
         const parsed = JSON.parse(String(reader.result)) as LoomTree;
         if (!parsed.nodes || !parsed.rootId) throw new Error("Invalid loom JSON");
         parsed.id = `tree_${Math.random().toString(36).slice(2, 10)}`;
+        await flushPendingSave();
+        undoStackRef.current = [];
+        redoStackRef.current = [];
         await saveTree(parsed);
         lastSavedTreeRef.current = parsed;
         setTree(parsed);
