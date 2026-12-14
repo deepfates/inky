@@ -2,6 +2,7 @@ import type {
   ConeResponse,
   HorizonResponse,
   LoopDiffResponse,
+  LoomNode,
   LoomTree,
   ModelStatus,
   ProbeResponse,
@@ -63,6 +64,29 @@ export async function saveTree(tree: LoomTree): Promise<LoomTree> {
     body: JSON.stringify(tree),
   });
   if (!res.ok) throw new Error(`Failed to save tree: ${res.status}`);
+  return res.json();
+}
+
+export async function patchTree(
+  treeId: string,
+  patch: {
+    title?: string;
+    activeNodeId?: string;
+    upsertNodes?: LoomNode[];
+    deleteNodeIds?: string[];
+  }
+): Promise<{ id: string; title: string; activeNodeId: string; nodeCount: number; updatedAt: number }> {
+  const res = await fetch(`${BASE}/api/trees/${encodeURIComponent(treeId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title: patch.title,
+      activeNodeId: patch.activeNodeId,
+      upsertNodes: patch.upsertNodes ?? [],
+      deleteNodeIds: patch.deleteNodeIds ?? [],
+    }),
+  });
+  if (!res.ok) throw new Error(`Failed to patch tree: ${res.status}`);
   return res.json();
 }
 

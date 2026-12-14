@@ -423,6 +423,25 @@ async function attachMockApi(page, options = {}) {
         treesMap.set(id, body);
         return route.fulfill({ json: body });
       }
+      if (req.method() === "PATCH") {
+        const body = JSON.parse(req.postData() || "{}");
+        const cur = treesMap.get(id);
+        if (!cur) return route.fulfill({ status: 404, json: { detail: "Not found" } });
+        if (body.title !== undefined) cur.title = body.title;
+        if (body.activeNodeId !== undefined) cur.activeNodeId = body.activeNodeId;
+        for (const nid of body.deleteNodeIds || []) delete cur.nodes[nid];
+        for (const nd of body.upsertNodes || []) if (nd?.id) cur.nodes[nd.id] = nd;
+        cur.updatedAt = Date.now() / 1000;
+        return route.fulfill({
+          json: {
+            id: cur.id,
+            title: cur.title,
+            activeNodeId: cur.activeNodeId,
+            nodeCount: Object.keys(cur.nodes).length,
+            updatedAt: cur.updatedAt,
+          },
+        });
+      }
       if (req.method() === "DELETE") {
         treesMap.delete(id);
         return route.fulfill({ json: { deleted: id } });

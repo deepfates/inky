@@ -231,6 +231,13 @@ class CreateTreeRequest(BaseModel):
     rootText: str = ""
 
 
+class PatchTreeRequest(BaseModel):
+    title: str | None = None
+    activeNodeId: str | None = None
+    upsertNodes: list[dict[str, Any]] = Field(default_factory=list)
+    deleteNodeIds: list[str] = Field(default_factory=list)
+
+
 @app.get("/api/status")
 async def api_status() -> dict[str, Any]:
     return engine.get_status()
@@ -462,6 +469,20 @@ async def api_get_tree(tree_id: str) -> dict[str, Any]:
 async def api_save_tree(tree_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     payload["id"] = tree_id
     return store.save_tree(payload)
+
+
+@app.patch("/api/trees/{tree_id}")
+async def api_patch_tree(tree_id: str, req: PatchTreeRequest) -> dict[str, Any]:
+    updated = store.patch_tree(
+        tree_id,
+        title=req.title,
+        active_node_id=req.activeNodeId,
+        upsert_nodes=req.upsertNodes,
+        delete_node_ids=req.deleteNodeIds,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Tree not found")
+    return updated
 
 
 @app.delete("/api/trees/{tree_id}")

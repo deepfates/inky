@@ -27,6 +27,7 @@ import {
   fetchStatus,
   getTree,
   listTrees,
+  patchTree,
   saveTree,
   streamGenerate,
   triggerModelLoad,
@@ -138,6 +139,7 @@ export default function App() {
   const saveTimerRef = useRef<number | null>(null);
   const saveInFlightRef = useRef(false);
   const pendingSaveTreeRef = useRef<LoomTree | null>(null);
+  const lastSavedTreeRef = useRef<LoomTree | null>(null);
   const undoStackRef = useRef<{ tree: LoomTree; label: string }[]>([]);
   const redoStackRef = useRef<{ tree: LoomTree; label: string }[]>([]);
   const treeRef = useRef<LoomTree | null>(null);
@@ -269,7 +271,9 @@ export default function App() {
         const hasSaved = savedId && res.trees.some((t) => t.id === savedId);
         const firstId = (hasSaved ? savedId : null) || res.initialTreeId || res.trees[0]?.id;
         if (firstId) {
-          setTree(await getTree(firstId));
+          const loaded = await getTree(firstId);
+          lastSavedTreeRef.current = loaded;
+          setTree(loaded);
         }
       } catch (err) {
         setServerOffline(true);
@@ -278,8 +282,8 @@ export default function App() {
     })();
   }, [showToast]);
 
-  // Serialized save queue: guarantees at most one PUT in flight at a time so
-  // rapid edits on large looms can never overwrite newer state out-of-order.
+  // Serialized incremental save queue: sends tiny node-level PATCH diffs (~2-10 KB)
+  // when mutating an existing tree, falling back to full PUT automatically if needed.
   const drainSaveQueue = useCallback(async () => {
     if (saveInFlightRef.current) return;
     saveInFlightRef.current = true;
@@ -287,7 +291,36 @@ export default function App() {
       while (pendingSaveTreeRef.current) {
         const snapshot = pendingSaveTreeRef.current;
         pendingSaveTreeRef.current = null;
-        await saveTree(snapshot);
+        const prev = lastSavedTreeRef.current;
+        let usedPatch = false;
+        if (prev && prev.id === snapshot.id) {
+          const upsertNodes: LoomNode[] = [];
+          const deleteNodeIds: string[] = [];
+          for (const [id, node] of Object.entries(snapshot.nodes)) {
+            if (prev.nodes[id] !== node) upsertNodes.push(node);
+          }
+          for (const id of Object.keys(prev.nodes)) {
+            if (!(id in snapshot.nodes)) deleteNodeIds.push(id);
+          }
+          const totalNodes = Math.max(1, Object.keys(snapshot.nodes).length);
+          if (upsertNodes.length + deleteNodeIds.length < totalNodes * 0.5) {
+            try {
+              await patchTree(snapshot.id, {
+                title: snapshot.title !== prev.title ? snapshot.title : undefined,
+                activeNodeId: snapshot.activeNodeId,
+                upsertNodes,
+                deleteNodeIds,
+              });
+              usedPatch = true;
+            } catch {
+              usedPatch = false;
+            }
+          }
+        }
+        if (!usedPatch) {
+          await saveTree(snapshot);
+        }
+        lastSavedTreeRef.current = snapshot;
         const res = await listTrees();
         setTrees(res.trees);
       }
@@ -1080,6 +1113,7 @@ export default function App() {
     redoStackRef.current = [];
     const clean = (titleInput ?? newLoomTitle).trim() || `Loom ${trees.length + 1}`;
     const created = await createTree(clean, "");
+    lastSavedTreeRef.current = created;
     setTree(created);
     setNewLoomTitle("");
     setHoistRootId(null);
@@ -1096,7 +1130,9 @@ export default function App() {
     await flushPendingSave();
     undoStackRef.current = [];
     redoStackRef.current = [];
-    setTree(await getTree(treeId));
+    const loaded = await getTree(treeId);
+    lastSavedTreeRef.current = loaded;
+    setTree(loaded);
     setHoistRootId(null);
     setLastGenStats(null);
     setShowTreeDrawer(false);
@@ -1118,7 +1154,9 @@ export default function App() {
     setTrees(res.trees);
     if (tree?.id === treeId) {
       const nextId = res.trees[0]?.id;
-      setTree(nextId ? await getTree(nextId) : await createTree("Untitled Loom", ""));
+      const nextTree = nextId ? await getTree(nextId) : await createTree("Untitled Loom", "");
+      lastSavedTreeRef.current = nextTree;
+      setTree(nextTree);
       setHoistRootId(null);
     }
     showToast("Deleted loom");
@@ -1128,13 +1166,11 @@ export default function App() {
     const nextTitle = nextTitleRaw.trim();
     setRenamingTreeId(null);
     if (!nextTitle) return;
+    await patchTree(treeId, { title: nextTitle });
     if (tree?.id === treeId) {
       const updated = { ...tree, title: nextTitle };
+      lastSavedTreeRef.current = updated;
       setTree(updated);
-      await saveTree(updated);
-    } else {
-      const loaded = await getTree(treeId);
-      await saveTree({ ...loaded, title: nextTitle });
     }
     const res = await listTrees();
     setTrees(res.trees);
@@ -1176,6 +1212,7 @@ export default function App() {
         if (!parsed.nodes || !parsed.rootId) throw new Error("Invalid loom JSON");
         parsed.id = `tree_${Math.random().toString(36).slice(2, 10)}`;
         await saveTree(parsed);
+        lastSavedTreeRef.current = parsed;
         setTree(parsed);
         const res = await listTrees();
         setTrees(res.trees);

@@ -32,18 +32,18 @@ Open the **Lookahead** panel (`]`) to see the most likely next phrases before yo
 ### Peek inside the model (`Inspect`)
 Switch to **Inspect** (`I`) for a live, zero-latency next-word workbench: scrub **Temperature**, **Min-P**, **Passes (`1× / 2× / 3×`)**, and **Loop Strength** at 60fps to watch candidate words re-rank and cross the Min-P cutoff in real time, explore a collapsed **Paths Ahead** fork tree that skips trivial whitespace/filler steps, or run a live 4-lane **Compare Passes (`1×–4×`)** race.
 
-![Inky Inspect view comparing the Probability Tree, Loop Passes 1 to 3, and 4-lane Compare Loop Passes](docs/screenshots/inspect-loops.png)
+![Inky Inspect view showing live Next Word EQ dials, collapsed Paths Ahead fork tree, and Compare Passes 1x-4x](docs/screenshots/inspect-loops.png)
 
 ### Six distinct visual themes
 Switch themes anytime from the top bar or `⌘K`: **Braun** *(industrial hardware)*, **Paper** *(warm letterpress)*, **HyperCard** *(1-bit Classic Mac)*, **Blueprint** *(architectural cyanotype)*, **Phosphor** *(green CRT terminal)*, and **NERV** *(tactical dark HUD)*.
 
-| Paper *(with Odds highlighting)* | Blueprint *(Architectural Cyanotype)* |
+| Paper *(Odds highlighting & Click-to-Fork)* | Blueprint *(Full-Screen `d3-flextree` Map)* |
 | :---: | :---: |
-| ![Inky in Paper theme with Odds word highlighting and uncertainty sparkline](docs/screenshots/theme-paper.png) | ![Inky in Blueprint theme with inline lookahead preview](docs/screenshots/theme-blueprint.png) |
+| ![Inky in Paper theme with Odds word highlighting, surprise sparkline, and word alternatives popover](docs/screenshots/theme-paper.png) | ![Inky in Blueprint theme showing the unified full-screen d3-flextree Map](docs/screenshots/theme-blueprint.png) |
 
-| HyperCard *(1-Bit Classic Mac)* | Mobile Thin Client *(iPhone 390×844)* |
+| HyperCard *(1-Bit Classic Mac & Settings)* | Mobile Thin Client *(iPhone 390×844)* |
 | :---: | :---: |
-| ![Inky in HyperCard 1-bit Classic Mac theme](docs/screenshots/theme-hypercard.png) | <img src="docs/screenshots/mobile-braun.png" width="320" alt="Inky mobile view on a 390x844 phone screen" /> |
+| ![Inky in HyperCard 1-bit Classic Mac theme with clean Simulators sampling settings](docs/screenshots/theme-hypercard.png) | <img src="docs/screenshots/mobile-braun.png" width="320" alt="Inky mobile view on a 390x844 phone screen" /> |
 
 ### Write from your iPad or phone
 Run the model on your Mac and open Inky from an iPad or iPhone over local Wi-Fi or Tailscale with `./start.sh --network`. On smaller screens, Inky adapts into a thumb-friendly layout with swipeable branch cards, tap-to-fork bottom sheets, a pinch-zoom vertical Map, and iOS "Add to Home Screen" support.
@@ -106,7 +106,7 @@ Inky speaks standard OpenAI-compatible `/v1/completions` with logprobs and SSE s
 
 Inky auto-discovers the active model from `GET /v1/models` and hides loop-specific controls when connected to a standard non-looped backend—keeping parallel branching, word-level odds highlighting, click-to-fork, Lookahead, Probability Tree, and the vertical Map working seamlessly.
 
-Your documents are saved locally as plain JSON files in `backend/data/trees/` and can be exported as Markdown (`.md`) or full-tree JSON anytime from the Documents drawer.
+Your documents are saved locally in SQLite (`backend/data/trees/inky.db`, with automatic one-time import of any legacy `.json` files) using fast incremental node saves, and can be exported as Markdown (`.md`) or full-tree JSON anytime from the Documents drawer.
 
 ### Access from an iPad or iPhone (LAN / Tailscale)
 
@@ -158,9 +158,9 @@ Right-click (or long-press on touchscreens) any branch card or Map bar for quick
 
 For anyone curious about how it's built:
 
-- **Backend (`backend/`)**: FastAPI + Server-Sent Events with a clean capability-driven engine seam (`params.py`, `server.py`). On Apple Silicon, `engine.py` runs native MLX on a dedicated GPU thread with true batched parallel sibling generation, an LRU prefix-shared KV & convolutional state cache, lossless raw token streaming, batched multi-token lookahead, and per-token Pass 1 → Pass 3 KL divergence & contrastive loop steering. On any other platform or model server, `engine_openai.py` speaks stdlib HTTP/SSE `/v1/completions` with zero native build dependencies.
-- **Frontend (`frontend/`)**: React 19 + TypeScript + Vite. Capability-driven progressive disclosure, resizable persistent splitters, `ResizeObserver`-driven adaptive SVG tree map, 40-step Undo/Redo history, optional subtle Web Audio tactile feedback, and semantic CSS theming across 6 design systems.
-- **Testing & CI**: Fast boundary tests in `backend/tests/` (`python -m unittest discover -s backend/tests -v`) verify static-file containment, tree CRUD, capability gating, `Natural`/`Fork`/`Exact` pacing, SSE streaming, the OpenAI HTTP/SSE engine against a local mock server, and MLX batched prefix-cache & exact multi-pass logprob invariants in ~2 seconds. On the frontend, `cd frontend && npm run e2e` runs an 8-journey Playwright video & physics suite and `npm run e2e:properties` runs adversarial tree-geometry & EQ conservation falsifiers (`backend/tests/property_falsify_live.py` runs live cross-genre / cross-model pacing falsification against a running server); see [docs/CONFIDENCE_LEDGER.md](docs/CONFIDENCE_LEDGER.md) for what is verified vs. hardware-untested.
+- **Backend (`backend/`)**: FastAPI + Server-Sent Events with a capability-driven engine seam (`params.py`, `server.py`), SQLite WAL persistence (`store.py`) with incremental node `PATCH` saves, non-SSE GZip compression, and client-disconnect cancellation across prefill chunks. On Apple Silicon, `engine.py` runs native MLX on a dedicated GPU thread with batched parallel sibling generation, a memory-bounded (`2 GiB`) LRU prefix-shared KV & convolutional state cache, lossless raw token streaming, calibrated Simulators defaults (`T = 1.0`, `Min-P = 0.02`), and per-token Pass 1 → Pass 3 KL divergence & contrastive loop steering. On any other platform or model server, `engine_openai.py` speaks stdlib HTTP/SSE `/v1/completions` with zero native build dependencies.
+- **Frontend (`frontend/`)**: React 19 + TypeScript + Vite. Unified `d3-flextree` (Van der Ploeg variable-height tidy tree) SVG Map with consistent pan/zoom and drag-vs-click disambiguation at every width, capability-driven progressive disclosure, serialized incremental saves, 40-step Undo/Redo history, optional subtle Web Audio feedback, and 6 semantic CSS themes.
+- **Testing & CI**: Fast boundary tests in `backend/tests/` (`python -m unittest discover -s backend/tests -v`, 21 tests in ~2s) verify static-file containment, SQLite CRUD & incremental `PATCH` / legacy JSON migration, capability gating, scale-invariant `Natural`/`Fork`/`Exact` pacing, SSE streaming, the OpenAI HTTP/SSE engine against a local mock server, and MLX batched prefix-cache & exact multi-pass logprob invariants. On the frontend, `cd frontend && npm run e2e` runs a 25-probe Playwright video & physics suite (`--only map` for ~4s targeted loops) and `npm run e2e:properties` runs adversarial tree-geometry & EQ conservation falsifiers; see [docs/CONFIDENCE_LEDGER.md](docs/CONFIDENCE_LEDGER.md) for what is verified vs. hardware-untested.
 
 ---
 

@@ -280,13 +280,73 @@ class TestTreeCrudAndCapabilities(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["title"], "Renamed Story")
 
+        # Incremental PATCH: add 1 child node + update parent + update title without full-tree PUT
+        root_id = created["rootId"]
+        root_copy = dict(created["nodes"][root_id])
+        root_copy["children"] = ["node_child_1"]
+        child_node = {
+            "id": "node_child_1",
+            "parentId": root_id,
+            "children": [],
+            "text": " and then the fog lifted.",
+            "tokens": [],
+            "source": "model",
+            "createdAt": 1.0,
+            "bookmarked": True,
+            "collapsed": False,
+        }
+        status, _, body = asyncio.run(
+            _asgi_request(
+                server.app,
+                "PATCH",
+                f"/api/trees/{tid}".encode(),
+                body=json.dumps(
+                    {
+                        "title": "Patched Story",
+                        "activeNodeId": "node_child_1",
+                        "upsertNodes": [root_copy, child_node],
+                        "deleteNodeIds": [],
+                    }
+                ).encode(),
+            )
+        )
+        self.assertEqual(status, 200)
+        patch_res = json.loads(body)
+        self.assertEqual(patch_res["nodeCount"], 2)
+        self.assertEqual(patch_res["title"], "Patched Story")
+
+        status, _, body = asyncio.run(_asgi_request(server.app, "GET", f"/api/trees/{tid}".encode()))
+        self.assertEqual(status, 200)
+        reloaded = json.loads(body)
+        self.assertEqual(reloaded["activeNodeId"], "node_child_1")
+        self.assertIn("node_child_1", reloaded["nodes"])
+        self.assertEqual(reloaded["nodes"]["node_child_1"]["text"], " and then the fog lifted.")
+
+        # Incremental PATCH delete node
+        root_copy["children"] = []
+        status, _, body = asyncio.run(
+            _asgi_request(
+                server.app,
+                "PATCH",
+                f"/api/trees/{tid}".encode(),
+                body=json.dumps(
+                    {
+                        "activeNodeId": root_id,
+                        "upsertNodes": [root_copy],
+                        "deleteNodeIds": ["node_child_1"],
+                    }
+                ).encode(),
+            )
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["nodeCount"], 1)
+
         # Safe ID sanitization: traversal characters cannot escape DATA_DIR
         evil_payload = dict(created)
         evil_payload["id"] = "../../escaped"
         saved = store.save_tree(evil_payload)
         self.assertEqual(saved["id"], "../../escaped")
-        saved_files = list(store.DATA_DIR.glob("*.json"))
-        for p in saved_files:
+        for p in store.DATA_DIR.glob("*"):
             self.assertTrue(p.resolve().is_relative_to(store.DATA_DIR.resolve()))
 
         # Delete
@@ -294,6 +354,44 @@ class TestTreeCrudAndCapabilities(unittest.TestCase):
         self.assertEqual(status, 200)
         status, _, _ = asyncio.run(_asgi_request(server.app, "GET", f"/api/trees/{tid}".encode()))
         self.assertEqual(status, 404)
+
+    def test_legacy_json_imports_once_without_deleting_backup_or_resurrecting(self):
+        legacy_file = store.DATA_DIR / "tree_legacy01.json"
+        legacy_payload = {
+            "id": "tree_legacy01",
+            "title": "Legacy Loom",
+            "createdAt": 100.0,
+            "updatedAt": 200.0,
+            "rootId": "n0",
+            "activeNodeId": "n0",
+            "nodes": {
+                "n0": {
+                    "id": "n0",
+                    "parentId": None,
+                    "children": [],
+                    "text": "Preserved legacy prose.",
+                    "tokens": [],
+                    "source": "human",
+                    "createdAt": 100.0,
+                    "bookmarked": False,
+                    "collapsed": False,
+                }
+            },
+        }
+        legacy_file.write_text(json.dumps(legacy_payload), encoding="utf-8")
+
+        listed = store.list_trees()
+        self.assertTrue(any(t["id"] == "tree_legacy01" and t["title"] == "Legacy Loom" for t in listed))
+        loaded = store.get_tree("tree_legacy01")
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded["nodes"]["n0"]["text"], "Preserved legacy prose.")
+        # Original backup file stays intact on disk
+        self.assertTrue(legacy_file.exists())
+
+        # Deleting from SQLite must NOT resurrect on subsequent list_trees()
+        self.assertTrue(store.delete_tree("tree_legacy01"))
+        self.assertTrue(legacy_file.exists())
+        self.assertFalse(any(t["id"] == "tree_legacy01" for t in store.list_trees()))
 
     def test_capabilities_contract_and_loop_gating(self):
         # Backend WITHOUT loop control
