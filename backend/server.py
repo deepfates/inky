@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import ipaddress
 import json
 import os
 import platform
@@ -12,6 +13,7 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
@@ -140,8 +142,99 @@ class _SmartGZipMiddleware:
             await self.gzip(scope, receive, send)
 
 
+def _hostname(value: str) -> str:
+    """Hostname from a Host header value, without port/brackets, lowercased."""
+    value = value.strip().lower().rstrip(".")
+    if value.startswith("["):
+        return value[1:].split("]", 1)[0]
+    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+
+
+def _host_allowed(hostname: str) -> bool:
+    """True for hosts Inky is meant to be reached by: loopback, LAN, Tailscale.
+
+    A public hostname resolving to this server (DNS rebinding) is not in
+    this set, so a third-party site cannot reach the unauthenticated API
+    through the user's browser. Operators serving Inky under another name
+    can allow it explicitly with INKY_ALLOWED_HOSTS (comma-separated,
+    ``*.example.com`` matches subdomains).
+    """
+    if not hostname:
+        return False
+    for entry in os.environ.get("INKY_ALLOWED_HOSTS", "").split(","):
+        entry = entry.strip().lower().rstrip(".")
+        if entry and (
+            hostname == entry
+            or (entry.startswith("*.") and hostname.endswith(entry[1:]))
+        ):
+            return True
+    if hostname == "localhost" or hostname.endswith((".localhost", ".local", ".ts.net")):
+        return True
+    try:
+        ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        return False
+    # 100.64.0.0/10 is CGNAT space (Tailscale); ipaddress calls it neither
+    # private nor global, so allow it explicitly.
+    return bool(
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or (ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10"))
+    )
+
+
+class _LocalAccessMiddleware:
+    """Reject DNS-rebinding hosts and cross-origin state-changing requests.
+
+    Inky has no authentication: it is a local app, optionally exposed to a
+    LAN/Tailscale network with --network. Without these checks any website
+    the user visits could POST to the local API (simple requests need no
+    CORS preflight), and a rebinding hostname could read responses too.
+    Same-origin browser requests and non-browser clients (no Origin) pass.
+    """
+
+    def __init__(self, app_asgi: Any):
+        self.app_asgi = app_asgi
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            headers = {
+                k.decode("latin1").lower(): v.decode("latin1")
+                for k, v in scope.get("headers", [])
+            }
+            host = _hostname(headers.get("host", ""))
+            origin = headers.get("origin", "")
+            origin_host = _hostname(urlparse(origin).hostname or "") if origin else ""
+            rejected = bool(host) and not _host_allowed(host)
+            if not rejected and origin and scope.get("method") not in (
+                "GET",
+                "HEAD",
+                "OPTIONS",
+            ):
+                # Compare hostnames only, so the Vite dev server on another
+                # localhost port still counts as same-site.
+                rejected = not origin_host or origin_host != host
+            if rejected:
+                body = b'{"detail":"Forbidden host or origin"}'
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 403,
+                        "headers": [
+                            (b"content-type", b"application/json"),
+                            (b"content-length", str(len(body)).encode()),
+                        ],
+                    }
+                )
+                await send({"type": "http.response.body", "body": body})
+                return
+        await self.app_asgi(scope, receive, send)
+
+
 app = FastAPI(title="Inky", lifespan=lifespan)
 app.add_middleware(_SmartGZipMiddleware, minimum_size=1024)
+app.add_middleware(_LocalAccessMiddleware)
 
 
 async def _run_cancellable_gpu(request: Request, fn: Any, *args: Any) -> Any:

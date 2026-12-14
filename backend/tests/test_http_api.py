@@ -216,6 +216,64 @@ class TestStaticSecurityAndCors(unittest.TestCase):
         status, _, _ = asyncio.run(_asgi_request(server.app, "GET", b"/api/does-not-exist"))
         self.assertEqual(status, 404)
 
+    def test_rebinding_host_is_rejected_but_local_hosts_pass(self):
+        for host, expected in (
+            (b"evil.example", 403),
+            (b"evil.example:8765", 403),
+            (b"8.8.8.8:8765", 403),
+            (b"127.0.0.1:8765", 200),
+            (b"localhost:8765", 200),
+            (b"192.168.1.20:8765", 200),
+            (b"100.64.1.2:8765", 200),  # Tailscale CGNAT
+            (b"my-mac.local:8765", 200),
+            (b"my-mac.tail1234.ts.net:8765", 200),
+            (b"[::1]:8765", 200),
+        ):
+            status, _, _ = asyncio.run(
+                _asgi_request(server.app, "GET", b"/", headers=[(b"host", host)])
+            )
+            self.assertEqual(status, expected, f"host={host!r}")
+
+    def test_allowed_hosts_env_extends_allowlist(self):
+        os.environ["INKY_ALLOWED_HOSTS"] = "inky.example.com, *.home.example"
+        try:
+            for host in (b"inky.example.com", b"desk.home.example:8765"):
+                status, _, _ = asyncio.run(
+                    _asgi_request(server.app, "GET", b"/", headers=[(b"host", host)])
+                )
+                self.assertEqual(status, 200, f"host={host!r}")
+        finally:
+            del os.environ["INKY_ALLOWED_HOSTS"]
+
+    def test_cross_origin_state_changing_request_is_rejected(self):
+        orig_engine = server.engine
+        server.engine = _FakeEngine(loop_control=False)
+        try:
+            status, _, _ = asyncio.run(
+                _asgi_request(
+                    server.app,
+                    "POST",
+                    b"/api/model/load",
+                    headers=[
+                        (b"host", b"127.0.0.1:8765"),
+                        (b"origin", b"https://evil.example"),
+                    ],
+                )
+            )
+            self.assertEqual(status, 403)
+            # Same hostname on another port (Vite dev server) still passes,
+            # as do non-browser clients that send no Origin at all.
+            for headers in (
+                [(b"host", b"127.0.0.1:8765"), (b"origin", b"http://127.0.0.1:5173")],
+                [(b"host", b"127.0.0.1:8765")],
+            ):
+                status, _, _ = asyncio.run(
+                    _asgi_request(server.app, "POST", b"/api/model/load", headers=headers)
+                )
+                self.assertEqual(status, 200, f"headers={headers!r}")
+        finally:
+            server.engine = orig_engine
+
     def test_no_wildcard_cors_headers(self):
         orig_engine = server.engine
         server.engine = _FakeEngine(loop_control=False)

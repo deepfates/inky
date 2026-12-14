@@ -127,6 +127,7 @@ This binds to `0.0.0.0:8765` and prints your local network (and Tailscale) addre
 | `INKY_BACKEND` | `auto` | Force `mlx` or `openai` backend selection |
 | `PORT` | `8765` | Server port |
 | `HOST` | `127.0.0.1` | Bind address (`0.0.0.0` when using `--network`) |
+| `INKY_ALLOWED_HOSTS` | *(unset)* | Extra hostnames allowed to reach the server, comma-separated (`*.example.com` matches subdomains). Loopback, LAN/private IPs, `*.local`, and `*.ts.net` are always allowed; other `Host` values are rejected to block DNS rebinding |
 
 ---
 
