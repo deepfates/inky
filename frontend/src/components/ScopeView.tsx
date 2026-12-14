@@ -10,7 +10,6 @@ import {
 } from "lucide-react";
 import { fetchCone, probeNextTokens, streamGenerate } from "../api";
 import type {
-  ConeNode,
   ConeResponse,
   ProbeResponse,
   SamplerConfig,
@@ -18,6 +17,11 @@ import type {
   TopKOption,
 } from "../types";
 import { formatTokenVisible, probAccentColor } from "../utils/tree";
+import {
+  collapseForkNode,
+  coneClickPath,
+  type CollapsedForkNode,
+} from "../utils/cone";
 
 interface ScopeViewProps {
   promptText: string;
@@ -33,6 +37,7 @@ interface ScopeViewProps {
     meta: { numPasses?: number; forcedToken?: string }
   ) => void;
   onForkFromTokenId: (tokenId: number, tokenText: string) => void;
+  onForkFromConePath: (path: TokenSpan[]) => void;
 }
 
 interface RaceLane {
@@ -41,14 +46,6 @@ interface RaceLane {
   text: string;
   tokens: TokenSpan[];
   done: boolean;
-}
-
-interface CollapsedForkNode {
-  tokenId: number;
-  text: string;
-  prob: number;
-  cumProb: number;
-  children: CollapsedForkNode[];
 }
 
 interface LiveSpectrumRow {
@@ -83,39 +80,6 @@ function effectiveChoicesCue(entropy: number): { label: string; tone: "high" | "
   if (eff < 2.2) return { label: formatted, tone: "high" };
   if (eff < 10) return { label: formatted, tone: "mid" };
   return { label: formatted, tone: "low" };
-}
-
-/**
- * Collapse obvious single-child high-confidence chains (e.g. " " -> "captain" -> "'s")
- * into readable phrases so every visible branch is an actual creative fork.
- */
-function collapseForkNode(node: ConeNode): CollapsedForkNode {
-  let cur = node;
-  let text = cur.text;
-  let prob = cur.prob;
-  let cumProb = cur.cumProb;
-  const firstId = cur.tokenId;
-
-  while (cur.children.length === 1) {
-    const only = cur.children[0];
-    const trivialSelf = text.trim().length === 0;
-    if (only.prob >= 0.82 || (trivialSelf && only.prob >= 0.55)) {
-      text += only.text;
-      prob = prob * only.prob;
-      cumProb = only.cumProb;
-      cur = only;
-    } else {
-      break;
-    }
-  }
-
-  return {
-    tokenId: firstId,
-    text,
-    prob,
-    cumProb,
-    children: cur.children.map(collapseForkNode),
-  };
 }
 
 /**
@@ -306,6 +270,7 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
   onSamplerChange,
   onAdoptTextBranch,
   onForkFromTokenId,
+  onForkFromConePath,
 }) => {
   const [cone, setCone] = useState<ConeResponse | null>(fixtureCone ?? null);
   const [coneLoading, setConeLoading] = useState(false);
@@ -471,14 +436,18 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
     }
   };
 
-  const renderCollapsedBranch = (node: CollapsedForkNode, depthIdx: number): React.ReactNode => {
+  const renderCollapsedBranch = (
+    node: CollapsedForkNode,
+    depthIdx: number,
+    ancestors: TokenSpan[] = []
+  ): React.ReactNode => {
     const pct = node.prob * 100;
     const cumPct = node.cumProb * 100;
     return (
       <div key={`${depthIdx}-${node.tokenId}-${node.text}`} className="cone-branch">
         <button
           className="cone-chip"
-          onClick={() => onForkFromTokenId(node.tokenId, node.text)}
+          onClick={() => onForkFromConePath(coneClickPath(ancestors, node))}
           title={`Odds ${pct.toFixed(1)}% · path odds ${cumPct.toFixed(1)}% — click to branch`}
         >
           <span
@@ -495,7 +464,9 @@ export const ScopeView: React.FC<ScopeViewProps> = ({
         </button>
         {node.children.length > 0 && (
           <div className="cone-children">
-            {node.children.map((child) => renderCollapsedBranch(child, depthIdx + 1))}
+            {node.children.map((child) =>
+                renderCollapsedBranch(child, depthIdx + 1, coneClickPath(ancestors, node))
+              )}
           </div>
         )}
       </div>
